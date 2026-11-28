@@ -65,6 +65,12 @@ class LivePlaybackRecoveryTest {
         val detail = repository.detail(SERIES)
         assertTrue("Live catalog must identify the seventh season",
             detail.series.title.contains("第七季") || detail.series.title.contains("第7季"))
+        assertTrue("Live catalog must contain the complete published season, not just a playable pair",
+            detail.episodes.size >= 155)
+        assertEquals("Live catalog must not contain duplicate episode IDs",
+            detail.episodes.size, detail.episodes.toSet().size)
+        assertTrue("Live catalog must resolve every episode to a numeric native playback ID",
+            detail.episodes.all { it.matches(Regex("[1-9][0-9]{7,23}")) })
         assertEquals("Live catalog must confirm the requested first two episode IDs",
             listOf(FIRST, SECOND), detail.episodes.take(2))
         return detail
@@ -103,7 +109,8 @@ class LivePlaybackRecoveryTest {
             }
             val detail = resolveDetail(repository)
             seriesId = detail.series.id
-            event("catalog-confirmed", "seriesId" to detail.series.id, "first" to FIRST, "second" to SECOND)
+            event("catalog-confirmed", "seriesId" to detail.series.id, "first" to FIRST, "second" to SECOND,
+                "episodeCount" to detail.episodes.size)
             ui {
                 val library = field("library") as Library
                 oldAutoNext = library.autoNext

@@ -59,3 +59,8 @@ v1.0.104 的对应第三方源码归档。
 本项目将上述协议移植为纯 Kotlin，复用已有的 V5 摘要实现与公开协议常量，增加严格分集匹配、
 请求大小和重试边界、取消处理及离线互操作向量。APK 不包含上游桌面执行文件、Python、Unicorn
 或原应用的 SDK 二进制，运行时不下载 SDK；匿名注册身份、Cookie 和会话令牌与用户账号隔离并仅存内存。
+
+2026-11-28 完整分集目录修复参考 N3urda/hongguoTV（GPL-3.0-only）固定提交
+`615b0c5b5e3fc5202512da6c279ba4498736bbea`：
+https://github.com/N3urda/hongguoTV/commit/615b0c5b5e3fc5202512da6c279ba4498736bbea 。
+移植 EpisodeDirectory 与目录 API 回退，保留数字集号和原顺序；适配本项目的取消机制与有界超时。

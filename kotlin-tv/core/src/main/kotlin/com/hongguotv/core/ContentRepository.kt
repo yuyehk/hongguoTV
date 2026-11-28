@@ -650,15 +650,47 @@ class ContentRepository(
             router("$site/detail?series_id=$id")
                 .optJSONObject("detail_page")
                 ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        val raw = o.optJSONArray("vid_list") ?: throw IOException("分集暂不可用")
-        val episodes = (0 until raw.length()).map { raw.getString(it) }
-        if (
-            episodes.isEmpty() ||
-                episodes.any { !it.matches(Regex("[0-9]{1,30}")) } ||
-                episodes.distinct().size != episodes.size
-        )
-            throw IOException("分集数据异常")
+        // The website may expose only three obfuscated preview IDs; keep its metadata,
+        // but recover the complete ordered numeric directory before playback or resume.
+        val episodes = EpisodeDirectory.fromWeb(o)
+            ?: directoryEpisodes(id, EpisodeDirectory.expectedCount(o))
+        RequestScope.ensureActive()
         return Detail(card(o).copy(id = id), episodes)
+    }
+
+    private fun directoryEpisodes(id: String, expectedCount: Int): List<String> {
+        // Two known hosts at most, each bounded by ten seconds; no playback registration
+        // or account authentication, redirects, automatic retries, or shared cookie writes.
+        val transport = http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+            .authenticator(okhttp3.Authenticator.NONE).proxyAuthenticator(okhttp3.Authenticator.NONE)
+            .cache(null).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            .connectTimeout(5, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val original = chain.request()
+                val clean = original.newBuilder()
+                original.headers.names().filter { it.lowercase() in setOf(
+                    "cookie", "cookie2", "authorization", "proxy-authorization", "x-tt-token",
+                    "x-ss-token", "x-tt-passport-csrf-token", "x-ss-cookie", "x-cookie",
+                ) }.forEach(clean::removeHeader)
+                chain.proceed(clean.build())
+            }.build()
+        var failure: IOException? = null
+        for (host in listOf("api5-normal-sinfonlinea.fqnovel.com", "api5-normal-sinfonlineb.fqnovel.com")) {
+            RequestScope.ensureActive()
+            val request = signer.sign("https://$host/reading/bookapi/directory/all_items/v/",
+                VendorConstants.device + mapOf("book_id" to id, "need_version" to "true"))
+            try {
+                val body = text(request.url, request, client = transport)
+                RequestScope.ensureActive()
+                return EpisodeDirectory.parse(body, expectedCount)
+            } catch (problem: IOException) {
+                RequestScope.ensureActive()
+                rethrowCancellation(problem)
+                failure = problem
+            }
+        }
+        throw IOException("完整分集暂不可用，请稍后重试", failure)
     }
 
     fun stream(
