@@ -1,0 +1,10 @@
+{
+  "tag": "v0.11.19",
+  "sourceSha": "5cfbc34b09552e3fd332ba1971f46727cebae2df",
+  "buildRunId": 48720751507,
+  "apk": "hongguotv-0.11.19-android14-transitions.apk",
+  "apkSha256": "a222792300077abde9af2c3cc627dbd704c9fc0f242b63c867969de06acf82d6",
+  "certificateSha256": "76e72e760843107a1640ad8544fe46b5772e28fa00b8708ba414d5173ea3c9fa",
+  "versionName": "0.11.19-android14-transitions",
+  "versionCode": 33
+}
