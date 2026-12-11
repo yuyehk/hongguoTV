@@ -27,11 +27,14 @@ internal class PlaybackSession(
 
     fun device(): Map<String, String> = acquire(null)
 
+    fun existing(): Map<String, String>? = synchronized(lock) { identity }
+
     fun model(id: String, allowIdentityRecovery: Boolean = true): JSONObject {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val initial = device()
+        val initial = if (allowIdentityRecovery) device() else existing()
+            ?: throw IOException("播放设备尚未就绪")
         return try {
-            MobilePlayback.model(id, initial, http, signer, clock())
+            MobilePlayback.model(id, initial, http, signer, clock(), allowFallback = allowIdentityRecovery)
         } catch (empty: EmptyPlaybackResponseException) {
             RequestScope.ensureActive()
             if (!allowIdentityRecovery) throw empty

@@ -14,7 +14,7 @@ import org.junit.Test
 
 class MobileV5SignerTest {
     @Test fun matchesIndependentCurrentPlaybackField21WireVector() {
-        val fixture = JSONObject(javaClass.getResource("/mobile-v5-playback-312.json")!!.readText())
+        val fixture = JSONObject(javaClass.getResource("/mobile-v5-current-envelope.json")!!.readText())
         val values = fixture.getJSONObject("identity")
         val order = fixture.getJSONArray("queryOrder")
         val identity = (0 until order.length()).associate { order.getString(it).let { key -> key to values.getString(key) } }

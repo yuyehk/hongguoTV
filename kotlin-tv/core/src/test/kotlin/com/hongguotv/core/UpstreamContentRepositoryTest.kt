@@ -124,7 +124,7 @@ class UpstreamContentRepositoryTest {
             assertEquals("2", request.url.queryParameter("page"))
             assertNull(request.url.queryParameter("tab_type"))
             assertNull(request.header("x-gorgon"))
-            """{"pageNum":2,"hasMore":true,"searchList":[{"video_data":{"series_id":"123","series_title":"真人短剧","episode_cnt":80}},{"video_data":{"series_id":"456","series_title":"动画漫剧","episode_cnt":100}}]}"""
+            """{"pageNum":2,"hasMore":true,"searchList":[{"video_data":{"series_id":"123","series_title":"大佬真人短剧","episode_cnt":80}},{"video_data":{"series_id":"456","series_title":"大佬动画漫剧","episode_cnt":100}}]}"""
         }
         val page = repo.searchAll("大佬", 2)
         assertEquals(listOf("123", "456"), page.items.map { it.id })
@@ -180,7 +180,7 @@ class UpstreamContentRepositoryTest {
             assertEquals("POST", request.method)
             for (header in listOf("x-khronos", "x-helios", "x-medusa")) assertNotNull(request.header(header))
             for (header in listOf("x-gorgon", "x-argus", "x-ladon", "Cookie", "Cookie2", "x-ss-req-ticket")) assertNull(request.header(header))
-            assertEquals("/novel/player/multi_video_model/preload/v1", request.url.encodedPath)
+            assertEquals("/novel/player/video_model/v1/", request.url.encodedPath)
             val expected = mapOf("iid" to "2234567890123456789", "device_id" to "1234567890123456789")
             for ((key, registered) in expected) {
                 val value=request.url.queryParameter(key)!!
@@ -191,8 +191,8 @@ class UpstreamContentRepositoryTest {
             val bytes = okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
             assertEquals(digest("MD5", bytes).hex().uppercase(), request.header("x-ss-stub"))
             val payload = JSONObject(java.util.zip.GZIPInputStream(bytes.inputStream()).reader().readText())
-            assertEquals(2, payload.getJSONObject("biz_param").getInt("device_level"))
-            assertEquals("123", payload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+            assertEquals(4, payload.getInt("device_level"))
+            assertEquals("123", payload.getString("video_id"))
         }
         assertEquals(original, VendorConstants.device)
     }
@@ -617,7 +617,7 @@ class UpstreamContentRepositoryTest {
                                     .put(
                                         JSONObject()
                                             .put("series_id", id)
-                                            .put("title", "测试剧集")
+                                            .put("title", "修仙测试剧集")
                                             .put("episode_cnt", 8)
                                     ),
                             )
@@ -631,7 +631,7 @@ class UpstreamContentRepositoryTest {
             requests++
             assertNotNull(request.header("x-gorgon"))
             assertEquals(
-                VendorConstants.device["device_id"],
+                "1234567890123456789",
                 request.url.queryParameter("device_id"),
             )
             assertEquals("19", request.url.queryParameter("tab_type"))

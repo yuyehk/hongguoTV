@@ -40,25 +40,26 @@ class PlaybackTransportRegressionTest {
     @Test fun gzipContractAndCompressedBodySignatureAreConsistent() {
         val http = client { request ->
             if (request.method == "GET") return@client 200 to ""
-            assertEquals("/novel/player/multi_video_model/preload/v1", request.url.encodedPath)
+            assertEquals("/novel/player/video_model/v1/", request.url.encodedPath)
             assertEquals("22", request.url.queryParameter("device_id"))
             assertEquals("gzip", request.header("Content-Encoding"))
             assertEquals("POST", request.method)
             val buffer = Buffer(); request.body!!.writeTo(buffer); val bytes = buffer.readByteArray()
             assertEquals(digest("MD5", bytes).hex().uppercase(), request.header("x-ss-stub"))
             val json = JSONObject(GZIPInputStream(bytes.inputStream()).reader().readText())
-            assertEquals(2, json.getJSONObject("biz_param").getInt("device_level"))
-            assertEquals("preload", json.getString("dr_scene"))
-            assertEquals("123", json.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+            assertEquals(4, json.getInt("device_level"))
+            assertEquals(4, json.getInt("source"))
+            assertEquals("123", json.getString("video_id"))
             200 to responseModel()
         }
         assertEquals(1, MobilePlayback.ladder("123", device, http, signer, 1000).renditions.size)
     }
 
-    @Test fun neverUsesAnotherEpisodeOrUnidentifiedDirectModel() {
-        for (text in listOf(responseModel("999"), JSONObject().put("data", JSONObject().put("video_model", model())).toString())) {
-            assertThrows(PlaybackSourceException::class.java) { MobilePlayback.model("123", device, client { 200 to text }, signer, 1) }
-        }
+    @Test fun neverUsesAnotherEpisodeOrAnUnidentifiedTabModel() {
+        assertThrows(PlaybackSourceException::class.java) { MobilePlayback.model("123", device, client { 200 to responseModel("999") }, signer, 1) }
+        val unidentified = JSONObject().put("data", JSONObject().put("video_model", model())).toString()
+        assertThrows(PlaybackSourceException::class.java) { MobilePlayback.model("123", device,
+            client { if (it.method == "POST") 200 to "" else 200 to unidentified }, signer, 1) }
     }
 
     @Test fun acceptsExactEntryWithStringModelAndRejectsNonNumericIdBeforeRequest() {
@@ -120,7 +121,7 @@ class PlaybackTransportRegressionTest {
             else { requests.incrementAndGet(); 200 to "" }
         }, { 1000 }, signer)
         assertThrows(EmptyPlaybackResponseException::class.java) { session.model("123") }
-        assertEquals(2, registers.get()); assertEquals(4, requests.get())
+        assertEquals(2, registers.get()); assertEquals(10, requests.get())
         assertThrows(IOException::class.java) { session.model("123") }
         assertEquals(2, registers.get())
     }
@@ -195,7 +196,7 @@ class PlaybackTransportRegressionTest {
         assertThrows(IOException::class.java) { session.model("123") }
         assertThrows(IOException::class.java) { session.model("123") }
         assertEquals(2, registers.get())
-        assertEquals(listOf("1", "1", "1", "1"), deviceIds)
+        assertEquals(List(10) { "1" }, deviceIds)
         now += 30_000
         assertThrows(EmptyPlaybackResponseException::class.java) { session.model("123") }
         assertEquals(3, registers.get())
@@ -220,10 +221,11 @@ class PlaybackTransportRegressionTest {
                 200 to if (request.url.queryParameter("device_id") == "1") "" else responseModel()
             }
         }, { 1000 }, signer)
+        session.device() // Foreground preparation has already established this identity.
         assertThrows(EmptyPlaybackResponseException::class.java) { session.ladder("123", allowIdentityRecovery = false) }
-        assertEquals(1, registers.get()); assertEquals(2, requests.get())
+        assertEquals(1, registers.get()); assertEquals(1, requests.get())
         assertEquals(1, session.ladder("123").renditions.size)
-        assertEquals(2, registers.get()); assertEquals(5, requests.get())
+        assertEquals(2, registers.get()); assertEquals(7, requests.get())
     }
 
     @Test fun successfulRecoveryIsRateLimitedFromItsStartAndCanRecoverAfterThirtySeconds() {

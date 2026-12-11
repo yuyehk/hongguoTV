@@ -68,8 +68,13 @@ class DramaDiscoveryScreenTest {
     private fun response(request: Request): String {
         if (request.url.encodedPath == "/incent_resource/suggestion")
             return """{"suggest_list":[{"name":"大佬，你该出手了"}]}"""
-        if (request.url.encodedPath == "/api/search/result")
-            return """{"hasMore":false,"searchList":[{"series_id":"900","series_name":"搜索结果剧"}]}"""
+        if (request.url.encodedPath == "/api/search/result") {
+            return when (request.url.queryParameter("query")) {
+                "大佬" -> """{"hasMore":false,"searchList":[{"series_id":"900","series_name":"大佬搜索结果剧"}]}"""
+                "分类第2页" -> """{"hasMore":false,"searchList":[{"series_id":"102","series_name":"分类第2页"}]}"""
+                else -> error("Unexpected search query in discovery fixture")
+            }
+        }
         val input = body(request)
         val offset = input.getInt("offset")
         val real =
@@ -191,7 +196,8 @@ class DramaDiscoveryScreenTest {
             input.setText("大佬")
             texts(root).single { it.text.toString() == "搜索" }.performClick()
             pump(activity)
-            assertTrue(texts(root).any { it.text.toString() == "搜索结果剧" })
+            assertTrue(texts(root).any { it.text.toString() == "大佬搜索结果剧" })
+            assertEquals("大佬", requests.last { it.url.encodedPath == "/api/search/result" }.url.queryParameter("query"))
             val count = requests.size
             texts(root).single { it.text.toString() == "返回分类" }.performClick()
             layout(activity)
@@ -212,6 +218,7 @@ class DramaDiscoveryScreenTest {
                 .apply { isAccessible = true }
                 .invoke(activity, false)
             pump(activity)
+            assertEquals("分类第2页", requests.last { it.url.encodedPath == "/api/search/result" }.url.queryParameter("query"))
             MainActivity::class
                 .java
                 .getDeclaredMethod("goBack")

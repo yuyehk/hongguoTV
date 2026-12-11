@@ -165,4 +165,57 @@ class EpisodeDirectoryTest {
         assertThrows(InterruptedIOException::class.java) { repo.detail(seriesId) }
         assertEquals(2, requests.size)
     }
+    @Test fun directory101104IsActionableWithoutReflectingUntrustedServiceText() {
+        for (key in listOf("code", "Code")) {
+            val error = assertThrows(IOException::class.java) {
+                EpisodeDirectory.parse("""{"$key":101104,"message":"untrusted https://private.test/?token=bad"}""", 5)
+            }
+            assertEquals("EpisodeDirectoryUnavailableException", error.javaClass.simpleName)
+            assertTrue(error.message.orEmpty().contains("101104"))
+            assertFalse(error.message.orEmpty().contains("private.test"))
+            assertFalse(error.message.orEmpty().contains("untrusted"))
+        }
+    }
+
+    @Test fun directory101104OnOneHostCanRecoverOnTheKnownAlternate() {
+        val requests = mutableListOf<Request>()
+        assertEquals(ids, repository(requests) {
+            when {
+                it.url.encodedPath == "/detail" -> web()
+                it.url.host == "api5-normal-sinfonlinea.fqnovel.com" -> """{"code":101104}"""
+                else -> directory()
+            }
+        }.detail(seriesId).episodes)
+        assertEquals(3, requests.size)
+    }
+
+    @Test fun bothDirectoryHosts101104AreNotReportedAsAReasonToRetryTheSameItem() {
+        val requests = mutableListOf<Request>()
+        val error = assertThrows(IOException::class.java) {
+            repository(requests) { if (it.url.encodedPath == "/detail") web() else """{"code":101104}""" }
+                .detail(seriesId)
+        }
+        assertEquals("EpisodeDirectoryUnavailableException", error.javaClass.simpleName)
+        assertFalse(error.message.orEmpty().contains("稍后重试"))
+        assertEquals(3, requests.size)
+    }
+
+    @Test fun mixedTransientAnd101104RemainsRetryableAndRetainsBothCauses() {
+        for (primaryUnavailable in listOf(false, true)) {
+            val requests = mutableListOf<Request>()
+            val error = assertThrows(IOException::class.java) {
+                repository(requests) {
+                    if (it.url.encodedPath == "/detail") web()
+                    else if ((it.url.host == "api5-normal-sinfonlinea.fqnovel.com") == primaryUnavailable)
+                        """{"code":101104}"""
+                    else throw java.net.SocketTimeoutException("offline timeout")
+                }.detail(seriesId)
+            }
+            assertEquals("IOException", error.javaClass.simpleName)
+            assertTrue(error.message.orEmpty().contains("稍后重试"))
+            assertEquals(1, error.suppressed.size)
+            assertEquals(3, requests.size)
+        }
+    }
+
 }

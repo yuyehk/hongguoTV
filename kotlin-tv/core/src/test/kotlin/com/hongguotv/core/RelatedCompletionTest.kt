@@ -10,7 +10,9 @@ class RelatedCompletionTest {
     private val current = Series("100", "《归来》 第一季")
     private fun http(answer: (Request) -> String) = OkHttpClient.Builder().addInterceptor { chain ->
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
-            .message("OK").body(answer(chain.request()).toResponseBody()).build()
+            .message("OK").body((if (chain.request().url.encodedPath == "/service/2/device_register/")
+                """{"device_id":"1234567890123456","install_id":"1234567890123457"}"""
+                else answer(chain.request())).toResponseBody()).build()
     }.build()
 
     @Test fun searchMatchesAreManualOnlyDeduplicatedAndSeasonSorted() {

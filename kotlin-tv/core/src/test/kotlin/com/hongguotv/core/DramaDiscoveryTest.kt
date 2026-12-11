@@ -138,7 +138,7 @@ class DramaDiscoveryTest {
                                     .put(
                                         JSONObject()
                                             .put("series_id", "1")
-                                            .put("series_name", "跨类型剧")
+                                            .put("series_name", "测试跨类型剧")
                                     ),
                             )
                     Response.Builder()
@@ -166,7 +166,7 @@ class DramaDiscoveryTest {
                     val body =
                         if (calls == 1) "Bad Gateway"
                         else
-                            """{"pageNum":2,"hasMore":false,"searchList":[{"series_id":"2","series_name":"第二页"}]}"""
+                            """{"pageNum":2,"hasMore":false,"searchList":[{"series_id":"2","series_name":"测试第二页"}]}"""
                     Response.Builder()
                         .request(chain.request())
                         .protocol(Protocol.HTTP_1_1)

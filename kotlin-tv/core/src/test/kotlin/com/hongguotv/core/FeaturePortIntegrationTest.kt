@@ -46,7 +46,7 @@ class FeaturePortIntegrationTest {
         assertEquals(2,requests.size)
         requests.forEach { request ->
             assertEquals("POST",request.method)
-            assertEquals("/novel/player/multi_video_model/preload/v1",request.url.encodedPath)
+            assertEquals("/novel/player/video_model/v1/",request.url.encodedPath)
             assertEquals("1234567890123456789",request.url.queryParameter("device_id"))
             assertEquals("2234567890123456789",request.url.queryParameter("iid"))
             for(header in listOf("x-khronos","x-helios","x-medusa")) assertNotNull(request.header(header))
@@ -56,8 +56,8 @@ class FeaturePortIntegrationTest {
             val bytes=okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
             assertEquals(digest("MD5",bytes).hex().uppercase(),request.header("x-ss-stub"))
             val payload=JSONObject(java.util.zip.GZIPInputStream(bytes.inputStream()).reader().readText())
-            assertEquals(2,payload.getJSONObject("biz_param").getInt("device_level"))
-            assertEquals("123",payload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+            assertEquals(4,payload.getInt("device_level"))
+            assertEquals("123",payload.getString("video_id"))
         }
         assertEquals(requests[0].url.queryParameter("device_id"),requests[1].url.queryParameter("device_id"))
         assertEquals(original,VendorConstants.device)

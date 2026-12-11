@@ -1,5 +1,6 @@
 package com.hongguotv.core
 
+import java.io.IOException
 import java.util.zip.GZIPInputStream
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -29,13 +30,13 @@ class ContentRepositorySdkFallbackTest {
         val repo = ContentRepository(transport.http) { NOW }
         assertEquals(media(E1), repo.streamLadder(E1).renditions.single().url)
         assertEquals(listOf(
-            "register:legacy", "legacy:preload", "legacy:tab",
-            "register:legacy", "legacy:preload", "legacy:tab",
+            "register:legacy", "legacy:single", "legacy:tab", "legacy:tab", "legacy:tab", "legacy:single",
+            "register:legacy", "legacy:single", "legacy:tab", "legacy:tab", "legacy:tab", "legacy:single",
             "register:sdk", "sdk:exchange", "sdk:exchange", "sdk:playback",
         ), transport.events)
         assertEquals(media(E2), repo.streamLadder(E2).renditions.single().url)
         assertEquals(media(E3), repo.streamLadder(E3, allowIdentityRecovery = false).renditions.single().url)
-        assertEquals(4, transport.legacyModels)
+        assertEquals(10, transport.legacyModels)
         assertEquals(2, transport.legacyRegisters)
         assertEquals(1, transport.sdkRegisters)
         assertEquals(2, transport.exchanges)
@@ -57,7 +58,7 @@ class ContentRepositorySdkFallbackTest {
             val repo = ContentRepository(transport.http) { NOW }
             val failure = assertThrows(PlaybackSourceException::class.java) { repo.streamLadder(E1) }
             assertEquals(reason, failure.reason)
-            assertEquals(listOf("register:legacy", "legacy:preload"), transport.events)
+            assertEquals(listOf("register:legacy", "legacy:single"), transport.events)
             assertEquals(0, transport.sdkRegisters)
             assertEquals(0, transport.exchanges)
             assertTrue(transport.sdkEpisodes.isEmpty())
@@ -67,10 +68,10 @@ class ContentRepositorySdkFallbackTest {
     @Test fun unselectedSdkCannotBeStartedByPreloadAndForegroundRetainsItsRecoveryBudget() {
         val transport = Transport()
         val repo = ContentRepository(transport.http) { NOW }
-        assertThrows(EmptyPlaybackResponseException::class.java) {
+        assertThrows(IOException::class.java) {
             repo.streamLadder(E1, allowIdentityRecovery = false)
         }
-        assertEquals(listOf("register:legacy", "legacy:preload", "legacy:tab"), transport.events)
+        assertTrue("Preload must not initialize either anonymous protocol", transport.events.isEmpty())
         assertEquals(0, transport.sdkRegisters)
         assertEquals(0, transport.exchanges)
         assertTrue(transport.sdkEpisodes.isEmpty())
@@ -79,7 +80,7 @@ class ContentRepositorySdkFallbackTest {
         // foreground identity refresh or install a 30-second recovery cooldown.
         assertEquals(media(E1), repo.streamLadder(E1).renditions.single().url)
         assertEquals(2, transport.legacyRegisters)
-        assertEquals(6, transport.legacyModels)
+        assertEquals(10, transport.legacyModels)
         assertEquals(1, transport.sdkRegisters)
         assertEquals(2, transport.exchanges)
         assertEquals(listOf(E1), transport.sdkEpisodes)
@@ -123,7 +124,7 @@ class ContentRepositorySdkFallbackTest {
         assertThrows(IncompatibleStreamException::class.java) { repo.streamLadder(E1) }
         assertEquals(listOf("1", "3"), codecRequests)
         assertEquals(media(E2), repo.streamLadder(E2).renditions.single().url)
-        assertEquals("skip must not return to the cooled-down legacy recovery", 4, transport.legacyModels)
+        assertEquals("skip must not return to the cooled-down legacy recovery", 10, transport.legacyModels)
         assertEquals(2, transport.legacyRegisters)
         assertEquals(1, transport.sdkRegisters)
         assertEquals(2, transport.exchanges)
@@ -183,14 +184,14 @@ class ContentRepositorySdkFallbackTest {
                         "Set-Cookie" to "sessionid=synthetic-account-cookie-must-be-discarded; Path=/",
                     ))
                 }
-                "/novel/player/multi_video_model/preload/v1" -> {
-                    assertEquals("reading.snssdk.com", request.url.host)
+                "/novel/player/video_model/v1/" -> {
+                    assertTrue(request.url.host in setOf("reading.snssdk.com", "api5-normal-lf.fqnovel.com"))
                     assertNull(request.header("Cookie"))
-                    legacyModels++; events += "legacy:preload"
+                    legacyModels++; events += "legacy:single"
                     legacy(request)
                 }
                 "/reading/bookapi/video_tab/multi_video_model/v1/" -> {
-                    assertEquals("api5-normal-sinfonlineb.fqnovel.com", request.url.host)
+                    assertTrue(request.url.host in setOf("api5-normal-sinfonlineb.fqnovel.com", "api5-normal-hl.fqnovel.com", "api5-normal-lf.fqnovel.com"))
                     assertNull(request.header("Cookie"))
                     legacyModels++; events += "legacy:tab"
                     legacy(request)
@@ -249,8 +250,10 @@ class ContentRepositorySdkFallbackTest {
             assertEquals(digest("MD5", compressed).hex().uppercase(), request.header("X-SS-STUB"))
             return JSONObject(GZIPInputStream(compressed.inputStream()).reader().use { it.readText() })
         }
-        private fun episodeId(request: Request): String = request.url.queryParameter("video_id")
-            ?: bodyJson(request).getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0)
+        private fun episodeId(request: Request): String = request.url.queryParameter("video_id") ?: bodyJson(request).let {
+            if (it.has("video_id")) it.getString("video_id")
+            else it.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0)
+        }
         private fun responseModel(id: String): String {
             val row = JSONObject().put("main_url", media(id)).put("codec_type", "h264")
                 .put("video_meta", JSONObject().put("vwidth", 1280).put("vheight", 720)

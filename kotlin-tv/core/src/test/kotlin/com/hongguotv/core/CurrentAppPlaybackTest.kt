@@ -13,7 +13,7 @@ import org.junit.Test
 class CurrentAppPlaybackTest {
     private val device = mapOf("iid" to "11", "device_id" to "22", "cdid" to "synthetic")
     private val unsigned = MobilePlaybackSigner { url, _, _ -> MobileSignedRequest(url, emptyMap()) }
-    private val preloadPath = "/novel/player/multi_video_model/preload/v1"
+    private val preloadPath = "/novel/player/video_model/v1/"
     private fun model(codec: String = "h264", fallback: String? = null) = JSONObject()
         .put("video_list", JSONObject().put("v", JSONObject().put("codec_type", codec)
             .put("main_url", "https://example.test/video").put("vwidth", 1280).put("vheight", 720)))
@@ -40,8 +40,8 @@ class CurrentAppPlaybackTest {
             assertEquals("POST", request.method)
             assertEquals("reading.snssdk.com", request.url.host)
             assertEquals(preloadPath, request.url.encodedPath)
-            val expected = mapOf("version_code" to "74532", "version_name" to "7.4.5.32",
-                "update_version_code" to "74532", "manifest_version_code" to "74532", "os" to "android",
+            val expected = mapOf("version_code" to "74732", "version_name" to "7.4.7.32",
+                "update_version_code" to "74732", "manifest_version_code" to "74732", "os" to "android",
                 "ssmix" to "a", "channel" to "update_64", "device_type" to "25053RT47C", "device_brand" to "Redmi",
                 "os_version" to "16", "os_api" to "36", "ac" to "wifi", "language" to "zh", "host_abi" to "arm64-v8a",
                 "iid" to "11", "device_id" to "22", "cdid" to "synthetic")
@@ -51,9 +51,9 @@ class CurrentAppPlaybackTest {
             assertEquals("gzip", request.header("Content-Encoding"))
             assertEquals(digest("MD5", bytes).hex().uppercase(), request.header("x-ss-stub"))
             val json = JSONObject(GZIPInputStream(bytes.inputStream()).reader().readText())
-            assertEquals("preload", json.getString("dr_scene"))
-            assertEquals(2, json.getJSONObject("biz_param").getInt("device_level"))
-            assertEquals("123", json.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+            assertEquals(4, json.getInt("source"))
+            assertEquals(4, json.getInt("device_level"))
+            assertEquals("123", json.getString("video_id"))
             assertEquals("fixture", request.header("x-medusa"))
             assertNull(request.header("Cookie")); assertNull(request.header("Cookie2"))
             200 to envelope()
@@ -69,7 +69,7 @@ class CurrentAppPlaybackTest {
             if (requests.size == 1) 200 to "" else {
                 assertEquals("GET", request.method)
                 assertEquals("api5-normal-sinfonlineb.fqnovel.com", request.url.host)
-                assertEquals("74532", request.url.queryParameter("version_code"))
+                assertEquals("74732", request.url.queryParameter("version_code"))
                 assertEquals("1", request.url.queryParameter("device_level"))
                 assertEquals("123", request.url.queryParameter("video_id"))
                 assertNull(request.body)
@@ -139,7 +139,7 @@ class CurrentAppPlaybackTest {
         var count = 0
         val http = client { if (++count == 1) 200 to envelope(model("bytevc2", "https://vod.example.test/fplay?vid=123")) else 200 to vod(model("bytevc2")) }
         assertThrows(IncompatibleStreamException::class.java) { MobilePlayback.model("123", device, http, unsigned, 1000) }
-        assertEquals(3, count)
+        assertEquals(4, count) // Two VOD codecs, then one same-identity tab compatibility lookup.
     }
 
     @Test fun missingOrInvalidVodUrlIsNotMisclassifiedAsSkippableCodecFailure() {
@@ -156,7 +156,7 @@ class CurrentAppPlaybackTest {
                 MobilePlayback.model("123", device, http, unsigned, 1000)
             }
             assertEquals(PlaybackSourceException.Reason.NO_PLAYABLE_SOURCE, error.reason)
-            assertEquals(3, count)
+            assertEquals(4, count) // No valid codec; one tab lookup cannot turn malformed rows into video.
         }
     }
 

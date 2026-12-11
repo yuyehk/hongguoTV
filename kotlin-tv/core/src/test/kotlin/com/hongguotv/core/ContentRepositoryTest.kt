@@ -42,7 +42,7 @@ class ContentRepositoryTest {
         assertEquals("720P",repo.stream("123",720).quality)
     }
 
-    @Test fun appPreloadCarriesRegisteredAnonymousIdentityAndCurrentTvParameters() {
+    @Test fun appSingleModelCarriesRegisteredAnonymousIdentityAndCurrentTvParameters() {
         var requests=0
         val repo=repository { request ->
             requests++
@@ -50,7 +50,7 @@ class ContentRepositoryTest {
                 """{"video_info":{"data":{"video_list":{"v":{"main_url":"https://example.com/video","height":720}}}}}"""
             } else {
                 assertEquals("POST",request.method)
-                assertEquals("/novel/player/multi_video_model/preload/v1",request.url.encodedPath)
+                assertEquals("/novel/player/video_model/v1/",request.url.encodedPath)
                 assertEquals("1234567890123456",request.url.queryParameter("device_id"))
                 assertEquals("1234567890123457",request.url.queryParameter("iid"))
                 for(header in listOf("x-khronos","x-helios","x-medusa")) assertNotNull(request.header(header))
@@ -60,11 +60,11 @@ class ContentRepositoryTest {
                 val bytes=okio.Buffer().also { request.body!!.writeTo(it) }.readByteArray()
                 assertEquals(digest("MD5",bytes).hex().uppercase(),request.header("x-ss-stub"))
                 val payload=JSONObject(java.util.zip.GZIPInputStream(bytes.inputStream()).reader().readText())
-                assertEquals(2,payload.getJSONObject("biz_param").getInt("device_level"))
-                assertEquals(1024,payload.getJSONObject("biz_param").getInt("video_platform"))
-                assertTrue(payload.getJSONObject("biz_param").getBoolean("need_all_video_definition"))
-                assertEquals("preload",payload.getString("dr_scene"))
-                assertEquals("123",payload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0))
+                assertEquals(4,payload.getInt("device_level"))
+                assertEquals(1024,payload.getInt("video_platform"))
+                assertTrue(payload.getBoolean("need_all_video_definition"))
+                assertEquals(4,payload.getInt("source"))
+                assertEquals("123",payload.getString("video_id"))
                 val model=JSONObject().put("fallback_api","https://example.com/info").toString()
                 JSONObject().put("code",0).put("data",JSONObject().put("123",JSONObject().put("video_model",model))).toString()
             }
@@ -267,7 +267,7 @@ class ContentRepositoryTest {
 
     private fun searchTab(type: Int,id: String) = JSONObject().put("tab_type",type).put("has_more",true)
         .put("data",JSONArray().put(JSONObject().put("video_data",JSONArray().put(JSONObject()
-            .put("series_id",id).put("title","测试剧集").put("episode_cnt",8)))))
+            .put("series_id",id).put("title","修仙测试剧集").put("episode_cnt",8)))))
 
     @Test fun comicSearchRequestsAndSelectsOnlyComicTab() {
         var requests=0

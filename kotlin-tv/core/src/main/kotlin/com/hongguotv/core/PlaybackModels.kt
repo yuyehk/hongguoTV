@@ -53,6 +53,23 @@ internal object PlaybackModels {
         it.username.isEmpty() && it.password.isEmpty()
     }?.toString()
 
+    /** Only complete, identified video records qualify for automatic incompatible-episode skip. */
+    fun incompatibleInline(model: JSONObject): Boolean {
+        val rows = model.optJSONArray("video_list") ?: return false
+        if (rows.length() == 0) return false
+        return (0 until rows.length()).all { index ->
+            val row = rows.optJSONObject(index) ?: return@all false
+            val meta = row.optJSONObject("video_meta") ?: return@all false
+            val encryption = row.optJSONObject("encrypt_info") ?: return@all false
+            meta.str("codec_type").lowercase() in setOf("bytevc2", "bvc2") &&
+                listOf("vwidth", "width").any { meta.optInt(it, 0) > 0 } &&
+                listOf("vheight", "height").any { meta.optInt(it, 0) > 0 } &&
+                safeUrl(row.str("main_url")) != null &&
+                (encryption.opt("encrypt") in listOf(false, 0, "0", "false") ||
+                    runCatching { MediaCrypto.deriveKey(encryption.str("spade_a")) }.isSuccess)
+        }
+    }
+
     fun renditions(model: JSONObject): List<Rendition> {
         val list = model.opt("video_list")
         val entries: List<Pair<String, JSONObject>> = when (list) {

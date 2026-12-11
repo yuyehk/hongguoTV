@@ -56,7 +56,7 @@ class VideoTabPlaybackTest {
     @Test fun bodylessMedusaEmbedsTheIndependentEmptyBodyDigest() {
         val medusa = vectorSigner().medusa("$vectorBase?$vectorQuery", null, 1800000000, vectorValues)
         // The independent F13 vector above still fixes the empty-body digest. The current
-        // complete envelope (including changed F21) is separately fixed by the 312 wire fixture.
+        // complete envelope (including changed F21) is fixed by the current independent wire fixture.
         assertEquals(vectorSigner().medusa("$vectorBase?$vectorQuery", byteArrayOf(), 1800000000, vectorValues), medusa)
     }
 
@@ -84,9 +84,9 @@ class VideoTabPlaybackTest {
             if (request.method == "POST") 200 to "" else {
                 assertEquals("api5-normal-sinfonlineb.fqnovel.com", request.url.host)
                 assertEquals("/reading/bookapi/video_tab/multi_video_model/v1/", request.url.encodedPath)
-                val expected = mapOf("aid" to "8662", "app_name" to "novelread", "version_code" to "74532",
-                    "version_name" to "7.4.5.32", "channel" to "update_64", "device_platform" to "android",
-                    "device_type" to "25053RT47C", "os_version" to "16", "update_version_code" to "74532",
+                val expected = mapOf("aid" to "8662", "app_name" to "novelread", "version_code" to "74732",
+                    "version_name" to "7.4.7.32", "channel" to "update_64", "device_platform" to "android",
+                    "device_type" to "25053RT47C", "os_version" to "16", "update_version_code" to "74732",
                     "iid" to "11", "device_id" to "22", "cdid" to "test-anonymous", "video_id" to "123",
                     "video_id_type" to "0", "device_level" to "1", "need_all_video_definition" to "1",
                     "need_mp4_align" to "0", "use_os_player" to "0", "video_platform" to "1024",

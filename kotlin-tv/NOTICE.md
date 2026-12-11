@@ -64,3 +64,9 @@ v1.0.104 的对应第三方源码归档。
 `615b0c5b5e3fc5202512da6c279ba4498736bbea`：
 https://github.com/N3urda/hongguoTV/commit/615b0c5b5e3fc5202512da6c279ba4498736bbea 。
 移植 EpisodeDirectory 与目录 API 回退，保留数字集号和原顺序；适配本项目的取消机制与有界超时。
+
+2026-12-11 播放协议、搜索与播放器恢复修复参考 N3urda/hongguoTV（GPL-3.0-only），
+固定版本 kotlin-v0.16.36、提交 `1727044b3101bd59e489c33fd7f963f2547e95e1`：
+https://github.com/N3urda/hongguoTV/commit/1727044b3101bd59e489c33fd7f963f2547e95e1 。
+适配其中 0.16.30 单集播放协议、0.16.31 缓冲恢复、0.16.34 目录错误分类、0.16.35 匿名搜索与分页、
+0.16.36 实际尺寸与兼容片源恢复；保留我方原生播放列表、账号隔离和更新方式。

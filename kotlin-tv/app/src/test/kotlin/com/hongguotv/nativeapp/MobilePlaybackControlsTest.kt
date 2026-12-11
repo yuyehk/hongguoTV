@@ -220,4 +220,30 @@ class MobilePlaybackControlsTest {
         }
     }
 
+    @Test fun unpairedOrCanceledBackReleaseNeverClosesPlaybackControls() {
+        PlaybackScreen(touch = false).use { screen ->
+            screen.key(KeyEvent.KEYCODE_DPAD_UP)
+            screen.activity.dispatchKeyEvent(KeyEvent(10, 20, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0))
+            assertTrue(get(screen.activity, "panel") as Boolean)
+            screen.activity.dispatchKeyEvent(KeyEvent(30, 30, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0))
+            screen.activity.dispatchKeyEvent(KeyEvent(30, 40, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0,
+                0, 0, 0, KeyEvent.FLAG_CANCELED))
+            assertTrue(get(screen.activity, "panel") as Boolean)
+        }
+    }
+
+    @Test fun hdmiReleaseWithIndependentTimestampClosesControlsOnlyOnce() {
+        PlaybackScreen(touch = false).use { screen ->
+            screen.key(KeyEvent.KEYCODE_DPAD_UP)
+            fun cec(down: Long, at: Long, action: Int) = KeyEvent(down, at, action,
+                KeyEvent.KEYCODE_BACK, 0, 0, 7, 0, 0, InputDevice.SOURCE_HDMI)
+            screen.activity.dispatchKeyEvent(cec(100, 100, KeyEvent.ACTION_DOWN))
+            screen.activity.dispatchKeyEvent(cec(150, 150, KeyEvent.ACTION_UP))
+            assertFalse(get(screen.activity, "panel") as Boolean)
+            assertEquals("player", get(screen.activity, "screen"))
+            screen.activity.dispatchKeyEvent(cec(150, 150, KeyEvent.ACTION_UP))
+            assertEquals("player", get(screen.activity, "screen"))
+        }
+    }
+
 }

@@ -286,6 +286,9 @@ class MainActivity : Activity() {
     private var currentRendition: Rendition? = null
     private var currentTiers: List<Rendition> = emptyList()
     private var autoDowngrades = 0
+    private val stallGuard = PlaybackStallGuard()
+    private data class PlayerBackPress(val downTime: Long, val deviceId: Int, val source: Int)
+    private var playerBackPress: PlayerBackPress? = null
     private val tick =
         object : Runnable {
             override fun run() {
@@ -296,7 +299,8 @@ class MainActivity : Activity() {
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                     val p = player
                     val now = android.os.SystemClock.elapsedRealtime()
-                    if (p?.isPlaying == true && !sleepStopped && episodePanel == null) {
+                    val recovering = p != null && recoverStalledPlayback(p, now)
+                    if (!recovering && p?.isPlaying == true && !sleepStopped && episodePanel == null) {
                         if (lastPlaybackTick > 0) featureTools.recordPlayback((now - lastPlaybackTick).coerceIn(0, 2000))
                         detail?.series?.id?.let { id ->
                             featureTools.onPlaybackTick(id, p.currentPosition, p.duration)?.let { target -> p.seekTo(target) }
@@ -1357,14 +1361,16 @@ class MainActivity : Activity() {
                 {
                     val result =
                         when (requestTab) {
-                            0 -> repository.home(requestPage, requestType)
-                            2 -> repository.comicRanking(requestPage)
-                            else -> repository.searchAll(requestQuery, requestPage)
+                            0 -> ResolvedSearchPage(requestPage, repository.home(requestPage, requestType))
+                            2 -> ResolvedSearchPage(requestPage, repository.comicRanking(requestPage))
+                            else -> resolveSearchPage(requestPage) { repository.searchAll(requestQuery, it) }
                         }
                     result
                 },
-                { result ->
-                    catalogLoadedPage = requestPage
+                { loaded ->
+                    val result = loaded.result
+                    page = loaded.page
+                    catalogLoadedPage = loaded.page
                     if (requestTab == 0 && requestPage == 1)
                         library.cacheHome(requestType, result.items, result.hasMore)
                     if (
@@ -1897,12 +1903,13 @@ class MainActivity : Activity() {
                         browser.append(emptyList(), false)
                     } else
                         work(
-                            { repository.searchAll(requestQuery, nextPage) },
-                            { result ->
+                            { resolveSearchPage(nextPage) { repository.searchAll(requestQuery, it) } },
+                            { loaded ->
+                                val result = loaded.result
                                 if (continuousCatalog === browser) {
                                     val seen = catalog.mapTo(HashSet()) { it.id }
                                     catalog = catalog + result.items.filter { seen.add(it.id) }
-                                    page = nextPage
+                                    page = loaded.page
                                     catalogLoadedPage = page
                                     hasMore = result.hasMore && page < 100
                                     browser.append(result.items, hasMore)
@@ -2746,6 +2753,8 @@ class MainActivity : Activity() {
         } else releasePlayer()
         artwork.cancelPage(clearMemory=true)
         var firstReady=true; var firstFrame=true
+        stallGuard.beginEpisode(resetRetry = !recovering && !autoDowngrade)
+        playerBackPress = null
         var currentId=data.episodes[selectedIndex]; var itemStarted=playbackStarted; var itemDuration=0L
         if(!recovering) recovery.reset()
         autoRecovery=false; readySince=0; startPosition=position.coerceAtLeast(0); requestedAutoplay=autoplay
@@ -2803,7 +2812,7 @@ class MainActivity : Activity() {
             if(pendingPrepared?.first===remote) pendingPrepared=null
             playbackHttp=claimedHttp
             video=remote; quality=playedQualityLabel(opened,maxQuality)
-            attemptedQuality=opened.rendition?.quality ?: 0; currentTrack=opened.track; currentRendition=opened.rendition; currentTiers=opened.tiers
+            attemptedQuality=codedQuality(opened); currentTrack=opened.track; currentRendition=opened.rendition; currentTiers=opened.tiers
             val p=player ?: run {
                 val load=TvPlaybackBuffer.create()
                 val renderers=androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true).setMediaCodecSelector(DecoderPolicy.selector(this))
@@ -2846,6 +2855,8 @@ class MainActivity : Activity() {
                 override fun onRenderedFirstFrame() {
                     if(active() && firstFrame) {
                         firstFrame=false
+                        stallGuard.rendered()
+                        updateBufferingIndicator()
                         incompatibleSkips.rendered()
                         android.util.Log.i("HongguoTV","Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-itemStarted}")
                     }
@@ -2854,12 +2865,18 @@ class MainActivity : Activity() {
                 override fun onPlaybackParametersChanged(parameters: PlaybackParameters) { if(active()) syncMediaSession() }
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean,reason: Int) {
                     if(!active()) return
-                    if(!playWhenReady) cancelPrefetch(resetBudget=true,keepQueued=episodePanel!=null)
+                    if(!playWhenReady) {
+                        stallGuard.suspendObservation()
+                        cancelPrefetch(resetBudget=true,keepQueued=episodePanel!=null)
+                    }
                     updateBufferingIndicator(); syncMediaSession()
                 }
                 override fun onPlaybackSuppressionReasonChanged(reason: Int) {
                     if(!active()) return
-                    if(reason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) cancelPrefetch(resetBudget=true)
+                    if(reason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        stallGuard.suspendObservation()
+                        cancelPrefetch(resetBudget=true)
+                    }
                     updateBufferingIndicator(); syncMediaSession()
                 }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) {
@@ -2888,12 +2905,13 @@ class MainActivity : Activity() {
                         receiveRate.reset()
                         itemStarted=android.os.SystemClock.elapsedRealtime(); readySince=itemStarted
                         firstFrame=true; firstReady=p.playbackState!=Player.STATE_READY
+                        stallGuard.beginEpisode()
                         playbackReady=!firstReady; startPosition=0
                         quality=queued.opened?.let { playedQualityLabel(it,library.maxQuality) } ?: queued.remote.info.quality
                         currentTrack=queued.opened?.track ?: queued.remote.trackInfo()
                         currentRendition=queued.opened?.rendition
                         currentTiers=queued.opened?.tiers ?: emptyList()
-                        attemptedQuality=queued.opened?.rendition?.quality ?: 0
+                        attemptedQuality=queued.opened?.let(::codedQuality) ?: 0
                         autoDowngrades=0
                         itemDuration=p.duration.coerceAtLeast(0)
                         prefetchAttempts=0; prefetchAttemptAt=0; prefetchedFor=""
@@ -2965,7 +2983,7 @@ class MainActivity : Activity() {
         val p = player ?: return !playbackReady
         return !playbackReady || (p.playWhenReady &&
             p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
-            p.playbackState == Player.STATE_BUFFERING)
+            (p.playbackState == Player.STATE_BUFFERING || stallGuard.waitingForFirstFrame))
     }
     private fun mediaSource(remote: RemoteVideo,id: String) = ProgressiveMediaSource.Factory {
         VideoDataSource(remote) {
@@ -3056,6 +3074,43 @@ class MainActivity : Activity() {
     private fun currentPosition(): Long =
         pendingSeek ?: player?.currentPosition?.takeIf { playbackReady } ?: startPosition
 
+    /** Observe only the active episode; resolving, menus and inactive time are not stalls. */
+    private fun recoverStalledPlayback(p: ExoPlayer, now: Long): Boolean {
+        val state = p.playbackState
+        val eligible = foreground && screen == "player" && !playError && !sleepStopped &&
+            requestedAutoplay && !pausedForLifecycle && video != null &&
+            p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+            pendingSeek == null && episodePanel == null && speedDialog?.isShowing != true && !tvTools.showing &&
+            p.currentMediaItem?.mediaId == detail?.episodes?.getOrNull(episodeIndex) &&
+            (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+        val counters = p.videoDecoderCounters
+        counters?.ensureUpdated()
+        when (stallGuard.observe(now, p.currentPosition, p.bufferedPosition,
+            state == Player.STATE_BUFFERING, eligible, counters, counters?.renderedOutputBufferCount ?: 0)) {
+            PlaybackStallGuard.Action.FRAME_CONFIRMED -> {
+                incompatibleSkips.rendered()
+                updateBufferingIndicator()
+                android.util.Log.i("HongguoTV", "Video progress confirmed episode=${episodeIndex + 1}")
+            }
+            PlaybackStallGuard.Action.RETRY_FIRST_FRAME -> {
+                android.util.Log.w("HongguoTV", "Restarting stalled first frame episode=${episodeIndex + 1}")
+                playEpisode(episodeIndex, startPosition, requestedAutoplay, recovering = true,
+                    autoDowngrade = autoDowngrades > 0)
+                return true
+            }
+            PlaybackStallGuard.Action.FIRST_FRAME_FAILED -> {
+                playerFailure(PlaybackException("视频首帧超时", null, PlaybackException.ERROR_CODE_TIMEOUT))
+                return true
+            }
+            PlaybackStallGuard.Action.BUFFER_STALLED -> {
+                playerFailure(PlaybackException("视频缓冲超时", null, PlaybackException.ERROR_CODE_TIMEOUT))
+                return true
+            }
+            PlaybackStallGuard.Action.NONE -> Unit
+        }
+        return false
+    }
+
     private fun cancelRecovery() {
         main.removeCallbacks(retryRunnable)
         retryPending = false
@@ -3116,12 +3171,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun codedQuality(opened: OpenedStream): Int =
+        opened.track?.let { minOf(it.width, it.height).takeIf { size -> size > 0 } }
+            ?: opened.rendition?.quality ?: 0
+
     private fun playedQualityLabel(opened: OpenedStream, maxQuality: Int): String {
         val rendition = opened.rendition ?: return opened.video.info.quality
-        val label = if (rendition.quality > 0) "${rendition.quality}P" else "自动"
-        if (rendition.quality > maxQuality) return label + "（兼容资源）"
+        val actual = codedQuality(opened)
+        val label = if (actual > 0) "${actual}P" else "自动"
+        if (actual > maxQuality) return label + "（兼容资源）"
         val ideal = opened.tiers.filter { it.quality in 1..maxQuality }.maxOfOrNull { it.quality }
-        return if (ideal != null && rendition.quality < ideal) label + "（自动降清）" else label
+        return if (ideal != null && actual < ideal) label + "（自动降清）" else label
     }
 
     private fun playerFailure(problem: Throwable) {
@@ -3130,31 +3190,20 @@ class MainActivity : Activity() {
         saveProgress()
         cancelRecovery()
         cancelPrefetch()
-        // The device claimed support it doesn't have (MediaCodecList over-reporting): learn the
-        // runtime verdict and retry one tier lower automatically instead of surfacing the panel.
-        if (
-            problem is PlaybackException &&
-                IncompatibleSkipBudget.codecError(problem.errorCode)
-        ) {
+        // Learn only the actual video track's failed codec/size, then reopen with a fresh decoder.
+        // openStream can try another codec even if the primary model has no lower labeled tier.
+        if (isVideoDecoderFailure(problem)) {
             val track = currentTrack
-            val rendition = currentRendition
-            when {
-                track != null ->
-                    CodecCapabilities.learnFailure(track.fourcc, track.width, track.height)
-                rendition != null ->
-                    CodecCapabilities.learnFailure(
-                        rendition.codec,
-                        rendition.width,
-                        rendition.height,
-                    )
-            }
-            if (shouldAutoDowngrade(autoDowngrades, 2, currentTiers, attemptedQuality)) {
+            // Never turn an audio failure or an unverified manifest size into a persistent verdict.
+            if (track != null && track.width > 0 && track.height > 0)
+                CodecCapabilities.learnFailure(track.fourcc, track.width, track.height)
+            if (track != null && autoDowngrades < 2) {
                 autoDowngrades++
                 android.util.Log.w(
                     "HongguoTV",
-                    "Auto downgrading after decoder failure (attempt $autoDowngrades, was ${attemptedQuality}P)",
+                    "Retrying compatible source after decoder failure (attempt $autoDowngrades, coded=${track.width}x${track.height})",
                 )
-                playEpisode(episodeIndex, retryPosition, retryAutoplay, autoDowngrade = true)
+                playEpisode(episodeIndex, retryPosition, retryAutoplay, recovering = true, autoDowngrade = true)
                 return
             }
         }
@@ -3216,7 +3265,7 @@ class MainActivity : Activity() {
 
     private fun incompatibleFailure(problem: Throwable): Boolean =
         problem is IncompatibleEpisodeException || problem is IncompatibleStreamException ||
-            (problem is PlaybackException && IncompatibleSkipBudget.codecError(problem.errorCode))
+            isVideoDecoderFailure(problem)
 
     private fun autoSkipIncompatible(problem: Throwable): Boolean {
         if (!incompatibleFailure(problem) || !foreground || screen != "player" ||
@@ -3683,6 +3732,8 @@ class MainActivity : Activity() {
     }
 
     private fun releasePlayer() {
+        playerBackPress = null
+        stallGuard.suspendObservation()
         restoreHoldSpeed()
         social.reset()
         discardPendingPrepared()
@@ -3814,7 +3865,26 @@ class MainActivity : Activity() {
         if (screen == "player") {
             val key = event.keyCode
             if (key == KeyEvent.KEYCODE_BACK) {
-                if (event.action == KeyEvent.ACTION_UP) goBack()
+                if (episodePanel != null || speedDialog?.isShowing == true || tvTools.showing) {
+                    playerBackPress = null
+                    return super.dispatchKeyEvent(event)
+                }
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0)
+                        playerBackPress = PlayerBackPress(event.downTime, event.deviceId, event.source)
+                    KeyEvent.ACTION_UP -> {
+                        val press = playerBackPress
+                        if (press != null && event.deviceId == press.deviceId && event.source == press.source) {
+                            // HDMI-CEC may timestamp the release independently of the press.
+                            val cecRelease = event.isFromSource(InputDevice.SOURCE_HDMI) &&
+                                event.downTime == event.eventTime && event.eventTime >= press.downTime
+                            if (event.downTime == press.downTime || cecRelease) {
+                                playerBackPress = null
+                                if (!event.isCanceled) goBack()
+                            }
+                        }
+                    }
+                }
                 return true
             }
             if (
@@ -3945,6 +4015,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        playerBackPress = null
+        stallGuard.suspendObservation()
         restoreHoldSpeed()
         if (::featureTools.isInitialized) featureTools.preferences.flushStats()
         searchSuggestions?.cancel()

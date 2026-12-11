@@ -103,6 +103,8 @@ class MainCompletionIntegrationTest {
             (field(account, "worker").get(account) as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
             ShadowLooper.idleMainLooper()
             var requests = 0
+            val codecFallbackIds = mutableListOf<String>()
+            fun incompatibleModel(id: String) = """{"data":{"$id":{"video_model":{"video_list":[{"main_url":"https://example.com/video","video_meta":{"codec_type":"bvc2","width":720,"height":1280},"encrypt_info":{"encrypt":false}}]}}}}"""
             val http = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
                 if (request.url.encodedPath == "/service/2/device_register/") {
@@ -110,14 +112,24 @@ class MainCompletionIntegrationTest {
                         .code(200).message("registration fixture")
                         .body("""{"device_id":"1234567890123456","install_id":"1234567890123457"}""".toResponseBody()).build()
                 }
+                if (request.url.encodedPath == "/reading/bookapi/video_tab/multi_video_model/v1/") {
+                    assertEquals("GET", request.method)
+                    assertEquals("api5-normal-sinfonlineb.fqnovel.com", request.url.host)
+                    for (header in listOf("Cookie", "Cookie2")) assertNull(request.header(header))
+                    val id = checkNotNull(request.url.queryParameter("video_id"))
+                    codecFallbackIds += id
+                    return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("incompatible fallback fixture")
+                        .body(incompatibleModel(id).toResponseBody()).build()
+                }
                 requests++
                 assertEquals("POST",request.method)
                 assertEquals("reading.snssdk.com",request.url.host)
-                assertEquals("/novel/player/multi_video_model/preload/v1",request.url.encodedPath)
+                assertEquals("/novel/player/video_model/v1/",request.url.encodedPath)
                 for (header in listOf("Cookie", "Cookie2"))
                     assertNull(request.header(header))
-                assertEquals("74532", request.url.queryParameter("version_code"))
-                assertEquals("7.4.5.32", request.url.queryParameter("version_name"))
+                assertEquals("74732", request.url.queryParameter("version_code"))
+                assertEquals("7.4.7.32", request.url.queryParameter("version_name"))
                 assertEquals("gzip", request.header("Content-Encoding"))
                 val buffer = okio.Buffer()
                 checkNotNull(request.body).writeTo(buffer)
@@ -126,11 +138,14 @@ class MainCompletionIntegrationTest {
                     .joinToString("") { "%02X".format(it.toInt() and 255) }
                 assertEquals(stub, request.header("x-ss-stub"))
                 val payload = org.json.JSONObject(java.util.zip.GZIPInputStream(bytes.inputStream()).reader().use { it.readText() })
-                assertEquals(2, payload.getJSONObject("biz_param").getInt("device_level"))
-                assertEquals(1024, payload.getJSONObject("biz_param").getInt("video_platform"))
-                assertEquals("preload", payload.getString("dr_scene"))
-                val id = payload.getJSONObject("mixed_video_id_map").getJSONArray("1004").getString(0)
-                val raw = """{"data":{"$id":{"video_model":{"video_list":[{"main_url":"https://example.com/video","video_meta":{"codec_type":"bvc2","width":720,"height":1280},"encrypt_info":{"encrypt":false}}]}}}}"""
+                assertEquals(4, payload.getInt("device_level"))
+                assertEquals(1024, payload.getInt("video_platform"))
+                assertEquals(0, payload.getInt("video_id_type"))
+                assertTrue(payload.getBoolean("need_all_video_definition"))
+                assertFalse(payload.getBoolean("need_mp4_align"))
+                assertFalse(payload.getBoolean("use_os_player"))
+                val id = payload.getString("video_id")
+                val raw = incompatibleModel(id)
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                     .body(raw.toResponseBody()).build()
             }.build()
@@ -147,6 +162,7 @@ class MainCompletionIntegrationTest {
                 ShadowLooper.idleMainLooper()
             }
             assertEquals(6, requests)
+            assertEquals((1..6).map(Int::toString), codecFallbackIds)
             assertEquals(5, field(activity, "episodeIndex").get(activity))
             assertEquals(5, (field(activity, "incompatibleSkips").get(activity) as IncompatibleSkipBudget).count)
             assertTrue(field(activity, "playError").get(activity) as Boolean)

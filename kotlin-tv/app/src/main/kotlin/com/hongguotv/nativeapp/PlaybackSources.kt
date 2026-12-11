@@ -7,6 +7,14 @@ import com.hongguotv.core.PlaybackQuality
 import com.hongguotv.core.RemoteVideo
 import com.hongguotv.core.Rendition
 import com.hongguotv.core.VideoTracks
+import com.hongguotv.core.RequestScope
+import com.hongguotv.core.StreamLadder
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import java.util.Timer
+import java.util.TimerTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CancellationException
 import okhttp3.OkHttpClient
 
 internal class OpenedStream(
@@ -15,6 +23,42 @@ internal class OpenedStream(
     val tiers: List<Rendition>,
     val track: VideoTracks.Track?,
 )
+
+/** A temporary preparation deadline; it must never follow a successful stream into playback. */
+private fun prepareVideo(video: RemoteVideo, initialBytes: Int, deadlineNanos: Long?) {
+    if (deadlineNanos == null) {
+        video.prepare(initialBytes)
+        return
+    }
+    val remaining = deadlineNanos - System.nanoTime()
+    if (remaining <= 0) throw SocketTimeoutException("可选清晰度准备超时")
+    val gate = Any()
+    var finished = false
+    var expired = false
+    val timer = Timer("optional-video-preparation", true)
+    val timeout = object : TimerTask() {
+        override fun run() = synchronized(gate) {
+            if (!finished) {
+                expired = true
+                video.close()
+            }
+        }
+    }
+    try {
+        timer.schedule(timeout, TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1))
+        video.prepare(initialBytes)
+        synchronized(gate) {
+            // Cancel and successful ownership transfer are mutually exclusive with timeout.close.
+            if (expired || System.nanoTime() >= deadlineNanos)
+                throw SocketTimeoutException("可选清晰度准备超时")
+            finished = true
+        }
+    } finally {
+        synchronized(gate) { finished = true }
+        timeout.cancel()
+        timer.cancel()
+    }
+}
 
 /**
  * Opens the first rendition the device can actually decode: select by API metadata, then verify the
@@ -30,25 +74,56 @@ internal fun openStream(
     allowIdentityRecovery: Boolean = true,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
-    val ladder = repository.streamLadder(id, allowIdentityRecovery)
-    for (rendition in ladder.playbackOrder(maxQuality, supportsRendition)) {
-        val video = RemoteVideo(http, rendition.toStreamInfo())
-        try {
-            video.prepare(initialBytes)
-            val track = video.trackInfo()
-            if (supportsTrack(track))
-                return OpenedStream(video, rendition, ladder.renditions, track)
-            Log.i(
-                "HongguoTV",
-                "Skipped ${rendition.quality}P ${rendition.codec}: coded ${track?.width}x${track?.height} beyond decoder capability",
-            )
-            video.close()
-        } catch (error: Exception) {
-            video.close()
-            throw error
+    val ladder = repository.streamLadder(id, allowIdentityRecovery,
+        preferredQuality = maxQuality.takeIf { allowIdentityRecovery })
+    val attempted = HashSet<String>()
+    fun prepare(candidates: StreamLadder, tiers: List<Rendition>, deadlineNanos: Long? = null): OpenedStream? {
+        // Metadata orders candidates, but the MP4 track is authoritative. An API's "1080P"
+        // row can contain a playable 720P track, and a "720P" row can exceed the chosen limit.
+        val preferred = candidates.playbackOrder(maxQuality, supportsRendition)
+        for (rendition in preferred + candidates.renditions) {
+            RequestScope.ensureActive()
+            if (!attempted.add(rendition.url)) continue
+            val video = RemoteVideo(http, rendition.toStreamInfo())
+            try {
+                prepareVideo(video, initialBytes, deadlineNanos)
+                RequestScope.ensureActive()
+                val track = video.trackInfo()
+                val codedQuality = track?.let { minOf(it.width, it.height).takeIf { size -> size > 0 } }
+                if ((codedQuality == null || codedQuality <= maxQuality) && supportsTrack(track))
+                    return OpenedStream(video, rendition, tiers, track)
+                Log.i("HongguoTV", "Skipped ${rendition.quality}P ${rendition.codec}: coded ${track?.width}x${track?.height} outside playback limits")
+                video.close()
+            } catch (error: Exception) {
+                video.close()
+                throw error
+            }
         }
+        return null
     }
-    return null
+    val tiers = ladder.renditions + ladder.qualityUpgrades
+    if (ladder.qualityUpgrades.isNotEmpty()) {
+        val upgraded = try {
+            prepare(StreamLadder(ladder.qualityUpgrades), tiers,
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_500))
+        } catch (problem: Exception) {
+            // A cancelled navigation/playback scope is not an optional quality failure.
+            if (problem is InterruptedException) Thread.currentThread().interrupt()
+            RequestScope.ensureActive()
+            if (problem is CancellationException ||
+                problem is InterruptedIOException && problem !is SocketTimeoutException &&
+                    problem.message !in setOf("timeout", "deadline reached")) throw problem
+            null
+        }
+        if (upgraded != null) return upgraded
+    }
+    prepare(ladder, tiers)?.let { return it }
+    // A speculative next-episode request must not start another recovery. Transport errors above
+    // propagate immediately; only a verified compatibility rejection can enter this one fallback.
+    if (!allowIdentityRecovery) return null
+    RequestScope.ensureActive()
+    val fallback = repository.decoderFallbackLadder(id, supportsRendition) ?: return null
+    return prepare(fallback, tiers + fallback.renditions)
 }
 
 /** Next manual retry tier: only offer a lower option than what was already attempted. */

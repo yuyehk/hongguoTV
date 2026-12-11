@@ -142,6 +142,11 @@ class LivePlaybackRecoveryTest {
             var firstDuration = 0L
             var firstMaximum = 0L
             var firstObservedPosition: Long? = null
+            var tailStartPosition: Long? = null
+            var tailInitialFrames = 0L
+            var tailLatestFrames = 0L
+            var tailDecodedPosition = 0L
+            var tailGrowingSamples = 0
             var naturalBoundary = false
             var endedFirst = false
             var forbiddenSeek = false
@@ -213,6 +218,19 @@ class LivePlaybackRecoveryTest {
                         if (firstObservedPosition == null) firstObservedPosition = position
                         firstDuration = maxOf(firstDuration, player.duration)
                         firstMaximum = maxOf(firstMaximum, position)
+                        if (firstDuration > 0 && position >= firstDuration - 10000) {
+                            val frames = firstFrameCount.get()
+                            if (tailStartPosition == null) {
+                                tailStartPosition = position
+                                tailInitialFrames = frames
+                                tailDecodedPosition = position
+                                event("tail-frame-observation", "positionMs" to position, "decodedFrames" to frames)
+                            } else if (frames > tailLatestFrames && position > tailDecodedPosition) {
+                                tailGrowingSamples++
+                                tailDecodedPosition = position
+                            }
+                            tailLatestFrames = frames
+                        }
                     }
                     if (now - lastReport >= 10000) {
                         event("progress", "episodeId" to id, "positionMs" to position,
@@ -224,8 +242,14 @@ class LivePlaybackRecoveryTest {
                 }
                 if (complete) {
                     assertTrue("The first episode must start at 00:00", (firstObservedPosition ?: Long.MAX_VALUE) <= 1000)
-                    assertTrue("Reject preview-length media", firstDuration >= 60000)
+                    assertTrue("The exact first episode must match its independently observed full duration",
+                        kotlin.math.abs(firstDuration - FIRST_FULL_DURATION_MS) <= 1500)
                     assertTrue("The first episode must actually decode video", firstFrameCount.get() > 100)
+                    assertTrue("Video decoding must continue across the final ten-second window",
+                        tailGrowingSamples >= 2 && tailLatestFrames - tailInitialFrames >= 10 &&
+                            tailDecodedPosition - (tailStartPosition ?: Long.MAX_VALUE) >= 5000)
+                    assertTrue("Video frames must still advance near the actual episode tail",
+                        tailDecodedPosition >= firstDuration - 1500)
                     assertTrue("The natural episode boundary was not observed", naturalBoundary || endedFirst)
                     assertTrue("The first episode did not reach its actual tail", firstMaximum >= firstDuration - 1500)
                     assertTrue("Wall-clock duration must cover the full first episode",
@@ -242,6 +266,8 @@ class LivePlaybackRecoveryTest {
                     passed = true
                     event("PASS", "firstDurationMs" to firstDuration, "firstTailMs" to firstMaximum,
                         "firstDecodedFrames" to firstFrameCount.get(), "secondDecodedFrames" to secondFrameCount.get(),
+                        "tailWindowStartMs" to (tailStartPosition ?: -1), "tailLastDecodedPositionMs" to tailDecodedPosition,
+                        "tailDecodedFrames" to (tailLatestFrames - tailInitialFrames), "tailGrowingSamples" to tailGrowingSamples,
                         "naturalPlaylistTransition" to naturalBoundary, "nativeEndedTransition" to endedFirst,
                         "playersObserved" to seenPlayers.size)
                     break
@@ -279,5 +305,9 @@ class LivePlaybackRecoveryTest {
         const val SERIES = "7707078673207151678"
         const val FIRST = "7707465250475346969"
         const val SECOND = "7707465250475363353"
+        // Same exact episode's completed native Media3 acceptance on 2026-11-28:
+        // .tooling/playback-recheck-20261128/native-acceptance-20261128T124500Z/live-playback-recovery.json
+        // Its PASS and natural boundary both recorded 158918 ms; reject shorter preview responses.
+        const val FIRST_FULL_DURATION_MS = 158918L
     }
 }
