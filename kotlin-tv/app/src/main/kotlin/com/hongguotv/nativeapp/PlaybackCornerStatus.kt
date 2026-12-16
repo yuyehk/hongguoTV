@@ -19,16 +19,17 @@ internal class PlaybackCornerStatus(context: Context, private val root: FrameLay
         tag = "playback-clock"
         format12Hour = "HH:mm"
         format24Hour = "HH:mm"
-        textSize = 18f
+        textSize = 16f
         setTextColor(Color.WHITE)
-        background = TvStyle.shape(context, Color.argb(220, 0, 0, 0), radius = 6)
+        setBackgroundColor(Color.TRANSPARENT)
+        includeFontPadding = false
         setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
         isFocusable = false
-        setPadding(dp(8), dp(4), dp(8), dp(4))
     }
     private val rate = TextView(context).apply {
         textSize = 14f
         setTextColor(Color.WHITE)
+        setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
         isFocusable = false
     }
     private val network = LinearLayout(context).apply {
@@ -37,7 +38,7 @@ internal class PlaybackCornerStatus(context: Context, private val root: FrameLay
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
         setPadding(dp(8), dp(5), dp(8), dp(5))
-        background = TvStyle.shape(context, Color.argb(170, 0, 0, 0), radius = 6)
+        setBackgroundColor(Color.TRANSPARENT)
         addView(ProgressBar(context).apply {
             isIndeterminate = true
             indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
@@ -48,7 +49,7 @@ internal class PlaybackCornerStatus(context: Context, private val root: FrameLay
 
     init {
         root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(20); marginEnd = dp(20)
+            topMargin = dp(4); marginEnd = dp(8)
         })
         root.addView(network, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = dp(20); marginEnd = dp(20)
