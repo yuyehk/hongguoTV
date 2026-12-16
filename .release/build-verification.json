@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "repository": "yuyehk/hongguoTV",
+  "sourceSha": "df54c22efd87bd0fc244fc8fbfe9f7dae30aceac",
+  "buildRunId": 49815952796,
+  "core": {
+    "tests": 412,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "app": {
+    "tests": 238,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "lintErrors": [],
+  "unsignedApkSha256": "7eb1e04cd9f972cd6662d1188622f3dbb72b5e589eafade881af1cdfd090892a"
+}

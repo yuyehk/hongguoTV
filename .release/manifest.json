@@ -1,0 +1,10 @@
+{
+  "tag": "v0.11.22",
+  "sourceSha": "df54c22efd87bd0fc244fc8fbfe9f7dae30aceac",
+  "buildRunId": 49815952796,
+  "apk": "hongguotv-0.11.22-android14-transitions.apk",
+  "apkSha256": "49d405a7ec9ff7a963d7080dc4ac1c74d26a62566e7a00659d31288228a73ba2",
+  "certificateSha256": "76e72e760843107a1640ad8544fe46b5772e28fa00b8708ba414d5173ea3c9fa",
+  "versionName": "0.11.22-android14-transitions",
+  "versionCode": 36
+}
