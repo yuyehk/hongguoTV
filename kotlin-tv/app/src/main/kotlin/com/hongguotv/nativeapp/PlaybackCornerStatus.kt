@@ -48,8 +48,8 @@ internal class PlaybackCornerStatus(context: Context, private val root: FrameLay
     }
 
     init {
-        root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(4); marginEnd = dp(8)
+        root.addView(clock, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            topMargin = dp(4); marginStart = dp(8)
         })
         root.addView(network, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
             bottomMargin = dp(20); marginEnd = dp(20)
