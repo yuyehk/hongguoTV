@@ -49,6 +49,8 @@ internal fun cleanUrl(s: String) =
         .replace("\\u0026", "&")
         .replace("&amp;", "&")
 
+internal class MissingRouterDataException : IOException("页面没有内容数据")
+
 data class Series(
     val id: String,
     val title: String,
@@ -689,6 +691,19 @@ class ContentRepository(
         throw IOException("相关作品暂时无法加载，请重试", failure)
     }
 
+    /** A catalog/history selection already identifies the series; the directory API is independent. */
+    fun detail(series: Series): Detail = try {
+        detail(series.id)
+    } catch (problem: MissingRouterDataException) {
+        RequestScope.ensureActive()
+        if (series.title.isBlank()) throw problem
+        val expected = Regex("(?:全|更新至)\\s*(\\d+)\\s*集")
+            .find(series.badge)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val episodes = directoryEpisodes(series.id, expected)
+        RequestScope.ensureActive()
+        Detail(series, episodes)
+    }
+
     fun detail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
         val o =
@@ -896,7 +911,7 @@ class ContentRepository(
     companion object {
         fun extractRouter(html: String): JSONObject {
             val marker = html.indexOf("_ROUTER_DATA")
-            if (marker < 0) throw IOException("页面没有内容数据")
+            if (marker < 0) throw MissingRouterDataException()
             val first = html.indexOf('{', marker)
             if (first < 0) throw IOException("页面数据格式错误")
             var depth = 0

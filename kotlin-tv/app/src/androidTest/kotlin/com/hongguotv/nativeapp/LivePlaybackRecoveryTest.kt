@@ -11,7 +11,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hongguotv.core.ContentRepository
+import com.hongguotv.core.CloudProgress
 import com.hongguotv.core.Detail
+import com.hongguotv.core.Series
 import com.hongguotv.core.SleepTimer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -60,9 +62,28 @@ class LivePlaybackRecoveryTest {
         Log.i(TAG, row.toString())
     }
 
+    private fun openLiveDetail(repository: ContentRepository, query: String, id: String): Detail {
+        val selected = (1..3).asSequence().flatMap { repository.searchAll(query, it).items.asSequence() }
+            .firstOrNull { it.id == id } ?: error("Requested series is absent from the live catalog")
+        ui {
+            MainActivity::class.java.getDeclaredMethod("openDetail", Series::class.java,
+                Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+                CloudProgress::class.java, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(activity, selected, false, false, null, false)
+        }
+        val deadline = SystemClock.elapsedRealtime() + 90000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val loaded = ui { field("detail") as? Detail }
+            if (loaded?.series?.id == id) return loaded
+            Thread.sleep(100)
+        }
+        error("App detail screen did not load the selected live series")
+    }
+
     private fun resolveDetail(repository: ContentRepository): Detail {
         // Catalog access only supplies the actual series/episode IDs; video uses App native APIs.
-        val detail = repository.detail(SERIES)
+        // Keep the previously accepted IDs; the live catalog now names this series 全球试炼第七季.
+        val detail = openLiveDetail(repository, "全球试炼", SERIES)
         assertTrue("Live catalog must identify the seventh season",
             detail.series.title.contains("第七季") || detail.series.title.contains("第7季"))
         assertTrue("Live catalog must contain the complete published season, not just a playable pair",
@@ -107,10 +128,15 @@ class LivePlaybackRecoveryTest {
                 assertFalse("The isolated package must remain signed out", (field("cloudAccount") as AccountController).signedIn)
                 field("repository") as ContentRepository
             }
+            val reported = openLiveDetail(repository, "贴地武夫", "7711686067681758270")
+            assertTrue("Reported series must recover its complete directory", reported.episodes.size >= 655)
+            assertEquals(listOf("7711686075948747800", "7711686075613203480"), reported.episodes.take(2))
+            event("reported-detail-recovered", "seriesId" to reported.series.id,
+                "episodeCount" to reported.episodes.size, "title" to reported.series.title)
             val detail = resolveDetail(repository)
             seriesId = detail.series.id
             event("catalog-confirmed", "seriesId" to detail.series.id, "first" to FIRST, "second" to SECOND,
-                "episodeCount" to detail.episodes.size)
+                "episodeCount" to detail.episodes.size, "title" to detail.series.title)
             ui {
                 val library = field("library") as Library
                 oldAutoNext = library.autoNext

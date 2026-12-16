@@ -2382,8 +2382,9 @@ class MainActivity : Activity() {
         synopsisExpanded = false
         val body = base(series.title)
         message(body, "正在加载剧集…")
+        val loading = body.getChildAt(body.childCount - 1)
         work(
-            { repository.detail(series.id) },
+            { repository.detail(series) },
             { result ->
                 detail = result
                 library.observeFavorite(
@@ -2425,6 +2426,7 @@ class MainActivity : Activity() {
                 else showDetail(false)
             },
             { problem ->
+                body.removeView(loading)
                 error(body, problem) {
                     if (cloudProgress != null && accountScope != cloudAccount.historyScope)
                         showCatalog()

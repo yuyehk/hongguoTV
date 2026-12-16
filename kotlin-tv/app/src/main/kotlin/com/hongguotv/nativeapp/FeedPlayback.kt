@@ -144,7 +144,7 @@ internal class PublicFeedBackend(
     override fun catalog(category: DramaCategory, page: Int) =
         repository.discover(category, page = page)
 
-    override fun detail(series: Series) = timed("detail") { repository.detail(series.id) }
+    override fun detail(series: Series) = timed("detail") { repository.detail(series) }
 
     private fun open(id: String, allowIdentityRecovery: Boolean = true): RemoteVideo {
         val opened =
