@@ -7,7 +7,10 @@ import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Format
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hongguotv.core.ContentRepository
@@ -188,12 +191,35 @@ class LivePlaybackRecoveryTest {
                     val player = field("player") as? ExoPlayer ?: return@ui false
                     if (seenPlayers.add(player)) {
                         val frameEpisode = AtomicReference(player.currentMediaItem?.mediaId.orEmpty())
+                        player.addAnalyticsListener(object : AnalyticsListener {
+                            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                                event("dropped-frames", "episodeId" to frameEpisode.get(), "count" to droppedFrames,
+                                    "intervalMs" to elapsedMs, "positionMs" to eventTime.currentPlaybackPositionMs,
+                                    "bufferedMs" to eventTime.totalBufferedDurationMs)
+                            }
+                            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                                bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                                event("audio-underrun", "positionMs" to eventTime.currentPlaybackPositionMs,
+                                    "bufferedMs" to eventTime.totalBufferedDurationMs, "sinceFeedMs" to elapsedSinceLastFeedMs)
+                            }
+                            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
+                                initializedTimestampMs: Long, initializationDurationMs: Long) {
+                                event("video-decoder", "name" to decoderName, "initMs" to initializationDurationMs)
+                            }
+                            override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format,
+                                decoderReuseEvaluation: DecoderReuseEvaluation?) {
+                                event("video-format", "mime" to format.sampleMimeType.orEmpty(), "width" to format.width,
+                                    "height" to format.height, "fps" to format.frameRate, "bitrate" to format.bitrate)
+                            }
+                        })
                         player.addListener(object : Player.Listener {
                             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                                 frameEpisode.set(mediaItem?.mediaId.orEmpty())
                                 event("media-item", "episodeId" to frameEpisode.get(), "reason" to reason)
                             }
                             override fun onPlaybackStateChanged(state: Int) {
+                                event("native-state", "state" to state, "episodeId" to frameEpisode.get(),
+                                    "positionMs" to player.currentPosition, "bufferedMs" to player.totalBufferedDuration)
                                 if (state == Player.STATE_ENDED && player.currentMediaItem?.mediaId == FIRST) {
                                     endedFirst = true
                                     firstMaximum = maxOf(firstMaximum, player.currentPosition)
@@ -259,9 +285,15 @@ class LivePlaybackRecoveryTest {
                         }
                     }
                     if (now - lastReport >= 10000) {
+                        val counters = player.videoDecoderCounters?.also { it.ensureUpdated() }
                         event("progress", "episodeId" to id, "positionMs" to position,
                             "durationMs" to player.duration, "state" to player.playbackState,
-                            "isPlaying" to player.isPlaying, "playlistItems" to player.mediaItemCount)
+                            "isPlaying" to player.isPlaying, "playlistItems" to player.mediaItemCount,
+                            "bufferedMs" to player.totalBufferedDuration,
+                            "rendered" to (counters?.renderedOutputBufferCount ?: 0),
+                            "dropped" to (counters?.droppedBufferCount ?: 0),
+                            "skipped" to (counters?.skippedOutputBufferCount ?: 0),
+                            "maxConsecutiveDropped" to (counters?.maxConsecutiveDroppedBufferCount ?: 0))
                         lastReport = now
                     }
                     id == SECOND && position >= 10000 && player.isPlaying && secondFrameCount.get() >= 10

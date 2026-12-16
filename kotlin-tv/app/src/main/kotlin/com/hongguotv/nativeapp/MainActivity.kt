@@ -60,11 +60,10 @@ class MainActivity : Activity() {
     private var pendingPrepared: Pair<RemoteVideo,okhttp3.OkHttpClient?>?=null
     private val bufferingHint=Runnable {
         if (showReceiveIndicator()) {
-            playerView?.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-            bufferingRate?.apply { text = "接收 ${receiveRate.label()}"; visibility = View.VISIBLE }
+            playbackStatus?.showBuffering(receiveRate.label())
         }
     }
-    private var bufferingRate: TextView? = null
+    private var playbackStatus: PlaybackCornerStatus? = null
     private var prefetchedFor = ""
     private var readySince = 0L
     private lateinit var artwork: ArtworkLoader
@@ -295,7 +294,7 @@ class MainActivity : Activity() {
                 if (!foreground || isDestroyed) return
                 if (screen == "player") {
                     if (sleepTimer.poll()) stopForSleep()
-                    if (bufferingRate?.visibility == View.VISIBLE) bufferingRate?.text = "接收 ${receiveRate.label()}"
+                    if (playbackStatus?.bufferingVisible == true) playbackStatus?.updateRate(receiveRate.label())
                     if (hud.visibility == View.VISIBLE) updatePlaybackText()
                     val p = player
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -2781,14 +2780,6 @@ class MainActivity : Activity() {
                 }
             }
             playerView=view; root.addView(view,FrameLayout.LayoutParams(-1,-1)); social.attach(root)
-            bufferingRate = text("", 15f, Color.WHITE).apply {
-                visibility = View.GONE
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                setBackgroundColor(Color.argb(190, 0, 0, 0))
-            }.also { label ->
-                root.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { topMargin = dp(90) })
-            }
             hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,11,15,21))) }
             playbackTitle=text("",23f,Color.WHITE).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END; setTypeface(null,Typeface.BOLD) }; hud.addView(playbackTitle)
             playbackText=text("",15f,Color.LTGRAY).apply { setPadding(0,dp(10),0,dp(9)) }; hud.addView(playbackText)
@@ -2799,6 +2790,7 @@ class MainActivity : Activity() {
             hud.addView(text(playbackHint,13f,Color.LTGRAY).apply { setPadding(0,dp(12),0,0) })
             controls=column().apply { setPadding(0,dp(12),0,0); visibility=View.GONE }; hud.addView(controls)
             root.addView(ScrollView(this).apply { isVerticalScrollBarEnabled=false; addView(hud) },FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+            playbackStatus = PlaybackCornerStatus(this, root)
         }
         playbackTitle.text="${data.series.title}  ·  第 ${episodeIndex+1} 集"
         playbackText.text="正在获取播放地址…"; progressBar.progress=0; progressBar.visibility=View.VISIBLE; hidePlaybackOverlay()
@@ -2976,7 +2968,7 @@ class MainActivity : Activity() {
     private fun updateBufferingIndicator() {
         main.removeCallbacks(bufferingHint)
         playerView?.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-        bufferingRate?.visibility = View.GONE
+        playbackStatus?.hideBuffering()
         if (showReceiveIndicator()) main.postDelayed(bufferingHint,700)
     }
     private fun showReceiveIndicator(): Boolean {
@@ -3746,7 +3738,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(hideHud); main.removeCallbacks(seekRunnable); pendingSeek=null
         playerListener?.let { player?.removeListener(it) }; playerListener=null
         main.removeCallbacks(bufferingHint)
-        bufferingRate = null
+        playbackStatus?.detach(); playbackStatus = null
         playerView?.player=null; playerView=null; player?.release(); player=null
         video?.close(); video=null; queuedNext?.let { it.remote.close(); closeTransport(it.http) }; queuedNext=null
         playbackReady=false; transportPlay=null; sleepButton=null

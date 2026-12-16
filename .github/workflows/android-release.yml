@@ -126,7 +126,9 @@ jobs:
           cd release-output
           sha256sum "$APK_NAME" "hongguotv-$VERSION_NAME-source.zip" build-verification.json > SHA256SUMS
           printf '%s\n' "Android 14 定制版 $VERSION_NAME" '' > NOTES.md
-          if [[ "$VERSION_NAME" == '0.11.20-android14-transitions' ]]; then
+          if [[ "$VERSION_NAME" == '0.11.21-android14-transitions' ]]; then
+            printf '%s\n' '播放页右上角显示时间；缓冲时的网速和加载动画移到右下角，移除画面中央的缓冲提示。保留原生播放器、换集预加载、手机菜单、账号和观看记录。' '' '本地流畅度采样和布局验证范围见源码中的 kotlin-tv/PLAYBACK_STATUS_2026_12_16.md；本次不将未复现的电视卡顿宣称已修复。使用原包名和原证书覆盖升级。' '' >> NOTES.md
+          elif [[ "$VERSION_NAME" == '0.11.20-android14-transitions' ]]; then
             printf '%s\n' '修复选中剧目后提示“页面没有内容数据”、无法进入选集的问题：官网缺少详情数据时，使用已选剧目信息和现有 App 完整目录恢复详情；失败后不再残留加载提示。保留原生 Media3、换集预加载、手机菜单、账号和观看记录及在线更新。' '' '本地验证范围和结果见源码中的 kotlin-tv/DETAIL_RECOVERY_2026_12_16.md。使用原包名和原证书覆盖升级；电视由用户在线更新后测试。' '' >> NOTES.md
           elif [[ "$VERSION_NAME" == '0.11.19-android14-transitions' ]]; then
             printf '%s\n' '适配近期上游播放和搜索修复：更新单集取流协议与备用线路，恢复 HTTP444 后的搜索和分页，处理播放停滞、解码失败及片源分辨率标注不一致。保留原生 Media3、换集预加载、手机菜单、账号和观看记录及在线更新。使用原包名和原证书覆盖升级。' '' '本地使用 App 自身播放器验证《全球死考》第七季第1集从00:00、1倍速自然播完，并自动进入第2集继续播放。详细范围和证据见源码中的 kotlin-tv/UPSTREAM_FIXES_2026_12_11.md。电视由用户在线更新后实测，本轮未操作电视。' '' >> NOTES.md
