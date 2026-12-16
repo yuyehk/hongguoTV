@@ -51,6 +51,7 @@ jobs:
           key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
       - name: Unit tests, lint and unsigned minified Release
         env:
+          HONGGUOTV_CENTRAL_MIRROR: '1'
           HONGGUOTV_UNSIGNED_RELEASE: '1'
           HONGGUOTV_TEST_MAVEN_CACHE: /home/runner/.m2/repository
         run: ./kotlin-tv/gradlew -p kotlin-tv --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain

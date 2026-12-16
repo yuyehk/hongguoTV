@@ -25,3 +25,9 @@ App 238 项回归测试通过，Lint 0 错误、73 警告；发布保护测试 1
 最终证据：`.tooling/stutter-check-20261216/native-acceptance-20261216T131343Z/`。播放证据 SHA256 `06f51b5223ce87e8425487b2c4a76e353cdc2667ca0be24d6890950f004250a1`；debug APK SHA256 `91b03e004e28e779bcdd47cda97d00742e8e114c7c868d5441f49c312a8e3453`。源码哈希逐项匹配，模拟器已关闭。
 
 已查看实际截图：`native-acceptance-20261216T130758Z/playback-start.png` 确认右下角网速和动画、中央无提示；此后仅给时钟添加高对比底色，最终 `native-acceptance-20261216T131343Z/playback-playing.png` 确认右上角时钟可辨认、正常播放时网速隐藏。截图时间来自模拟器自身时区；电视将显示电视的设备时间。
+
+## 用户补充后的诊断与构建
+
+用户确认卡顿时音画一起停止；具体剧集和电视版本尚未确认。另以之前截图中的《贴地武夫，谁教他练剑起飞的！第一季》做原生诊断：第 1 集自然播完 160234ms，同一播放器自动进入第 2 集，记录推进到 10053ms。首次 READY 后没有 BUFFERING，记录到 24 次音频欠载和 173653ms 内 47 个丢帧；部分欠载时仍有较多媒体缓冲，不能等同于电视网络耗尽。证据在 `.tooling/stutter-check-20261216/reported-series-20261216T132232Z/`，原生产 APK 未变，诊断类仅临时添加在本地测试包中。
+
+正式构建两次遭 Maven Central HTTP 429，故仅在 CI 设置 `HONGGUOTV_CENTRAL_MIRROR=1`，优先使用 [Google 托管的 Maven Central 镜像](https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror)。保留原仓库回退，不更改依赖版本、生产 Kotlin 源码或测试/发布检查。
