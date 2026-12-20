@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import android.content.Context
 import androidx.media3.common.C
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
@@ -23,6 +28,24 @@ internal object TvPlaybackBuffer {
         if (remainingMs <= 0 || speed <= 0f || !speed.isFinite()) return false
         return remainingMs <= 90_000 * speed && (bufferedMs >= remainingMs || bufferedMs >= 12_000 * speed)
     }
+
+    // A decoder/audio stall can report BUFFERING even with tens of seconds of media ready.
+    // Dropping a prepared item then wastes the next episode and forces another download.
+    fun shouldYieldNext(remainingMs: Long, bufferedMs: Long, speed: Float): Boolean =
+        remainingMs <= 0 || (bufferedMs < remainingMs && bufferedMs < 5_000 * speed)
+
+    fun renderers(context: Context): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(
+            context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean,
+        ): AudioSink = DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+            // Reserve one second for short scheduling gaps on busy devices. Encoded passthrough
+            // and offload retain the Media3 defaults.
+            .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
+                .setTargetPcmBufferDurationUs(1_000_000).build())
+            .build()
+    }.setEnableDecoderFallback(true).setMediaCodecSelector(DecoderPolicy.selector(context))
 
     fun create(): LoadControl {
         val control = DefaultLoadControl.Builder()

@@ -24,6 +24,14 @@ class TvPlaybackBufferTest {
         assertFalse(TvPlaybackBuffer.canWarmNext(4_000, 1_000, 1f))
     }
 
+    @Test fun decoderStarvationDoesNotEvictAReadySuccessor() {
+        assertFalse(TvPlaybackBuffer.shouldYieldNext(79_855, 27_213, 1f))
+        assertFalse(TvPlaybackBuffer.shouldYieldNext(2_206, 2_206, 1f))
+        assertTrue(TvPlaybackBuffer.shouldYieldNext(80_000, 2_000, 1f))
+        assertTrue(TvPlaybackBuffer.shouldYieldNext(80_000, 7_000, 2f))
+        assertTrue(TvPlaybackBuffer.shouldYieldNext(-1, 0, 1f))
+    }
+
     @Test fun successorStopsLoadingAtTheSharedPlaybackMemoryBudget() {
         val control=TvPlaybackBuffer.create()
         val player=PlayerId("budget-fixture")

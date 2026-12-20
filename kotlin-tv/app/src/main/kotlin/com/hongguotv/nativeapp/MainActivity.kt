@@ -2809,7 +2809,7 @@ class MainActivity : Activity() {
             attemptedQuality=codedQuality(opened); currentTrack=opened.track; currentRendition=opened.rendition; currentTiers=opened.tiers
             val p=player ?: run {
                 val load=TvPlaybackBuffer.create()
-                val renderers=androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true).setMediaCodecSelector(DecoderPolicy.selector(this))
+                val renderers=TvPlaybackBuffer.renderers(this)
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
                     it.preloadConfiguration=ExoPlayer.PreloadConfiguration(TvPlaybackBuffer.NEXT_DURATION_US)
@@ -2824,7 +2824,11 @@ class MainActivity : Activity() {
                 private fun active()=sessionActive() && p.currentMediaItem?.mediaId==currentId
                 override fun onPlaybackStateChanged(state: Int) {
                     if(!active()) return
-                    if(state==Player.STATE_BUFFERING) cancelPrefetch()
+                    if (state == Player.STATE_BUFFERING) {
+                        val position = p.currentPosition
+                        if (TvPlaybackBuffer.shouldYieldNext(p.duration - position,
+                                p.bufferedPosition - position, p.playbackParameters.speed)) cancelPrefetch()
+                    }
                     updateBufferingIndicator()
                     android.util.Log.i("HongguoTV","Playback state episode=${episodeIndex+1} state=$state queued=${queuedNext!=null}")
                     if(state==Player.STATE_READY) {
@@ -3027,7 +3031,7 @@ class MainActivity : Activity() {
         val position = p.currentPosition
         val buffered = p.bufferedPosition - position
         val speed = p.playbackParameters.speed
-        if (prefetchJob?.isDone == false && buffered < 5_000 * speed && p.bufferedPosition < p.duration) {
+        if (prefetchJob?.isDone == false && TvPlaybackBuffer.shouldYieldNext(p.duration - position, buffered, speed)) {
             cancelPrefetch()
             return
         }
