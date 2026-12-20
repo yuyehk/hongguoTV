@@ -3024,8 +3024,16 @@ class MainActivity : Activity() {
         if(!foreground || !p.isPlaying || playError || episodeIndex>=data.episodes.lastIndex) return
         if(p.duration<=0 || p.currentPosition>=p.duration) return
         val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"
+        val position = p.currentPosition
+        val buffered = p.bufferedPosition - position
+        val speed = p.playbackParameters.speed
+        if (prefetchJob?.isDone == false && buffered < 5_000 * speed && p.bufferedPosition < p.duration) {
+            cancelPrefetch()
+            return
+        }
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
-        if(readySince==0L || now-readySince<3000 || p.bufferedPosition-p.currentPosition<5000) return
+        if(readySince==0L || now-readySince<3000 ||
+            !TvPlaybackBuffer.canWarmNext(p.duration - position, buffered, speed)) return
         if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key); val pageTicket=generation; val fromEpisode=episodeIndex

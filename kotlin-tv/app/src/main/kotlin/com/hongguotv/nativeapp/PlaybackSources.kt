@@ -74,8 +74,7 @@ internal fun openStream(
     allowIdentityRecovery: Boolean = true,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
-    val ladder = repository.streamLadder(id, allowIdentityRecovery,
-        preferredQuality = maxQuality.takeIf { allowIdentityRecovery })
+    val ladder = repository.streamLadder(id, allowIdentityRecovery, preferredQuality = maxQuality)
     val attempted = HashSet<String>()
     fun prepare(candidates: StreamLadder, tiers: List<Rendition>, deadlineNanos: Long? = null): OpenedStream? {
         // Metadata orders candidates, but the MP4 track is authoritative. An API's "1080P"
@@ -102,9 +101,12 @@ internal fun openStream(
         return null
     }
     val tiers = ladder.renditions + ladder.qualityUpgrades
-    if (ladder.qualityUpgrades.isNotEmpty()) {
+    // Probe Full HD with the same short deadline even when the first response contains it.
+    val upgrades = if (allowIdentityRecovery && maxQuality >= 1080)
+        tiers.filter { it.quality == maxQuality } else ladder.qualityUpgrades
+    if (upgrades.isNotEmpty()) {
         val upgraded = try {
-            prepare(StreamLadder(ladder.qualityUpgrades), tiers,
+            prepare(StreamLadder(upgrades), tiers,
                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1_500))
         } catch (problem: Exception) {
             // A cancelled navigation/playback scope is not an optional quality failure.
@@ -117,7 +119,15 @@ internal fun openStream(
         }
         if (upgraded != null) return upgraded
     }
-    prepare(ladder, tiers)?.let { return it }
+    val remaining = ladder.renditions.filterNot { it.url in attempted }
+    if (remaining.isNotEmpty()) {
+        prepare(StreamLadder(remaining), tiers)?.let { return it }
+    } else if (upgrades.isNotEmpty()) {
+        // A single-tier tab needs its lower-quality backup only if the media probe failed.
+        // No registration or additional route chain on this bounded request.
+        val backup = repository.streamLadder(id, allowIdentityRecovery = false)
+        prepare(backup, tiers + backup.renditions)?.let { return it }
+    }
     // A speculative next-episode request must not start another recovery. Transport errors above
     // propagate immediately; only a verified compatibility rejection can enter this one fallback.
     if (!allowIdentityRecovery) return null

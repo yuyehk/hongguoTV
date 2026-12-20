@@ -127,7 +127,9 @@ jobs:
           cd release-output
           sha256sum "$APK_NAME" "hongguotv-$VERSION_NAME-source.zip" build-verification.json > SHA256SUMS
           printf '%s\n' "Android 14 定制版 $VERSION_NAME" '' > NOTES.md
-          if [[ "$VERSION_NAME" == '0.11.22-android14-transitions' ]]; then
+          if [[ "$VERSION_NAME" == '0.11.23-android14-transitions' ]]; then
+            printf '%s\n' '修复搜索返回异常网页、缺少分类时无法显示或翻页的问题。优先尝试高清多档片源，保留单集回退。增加当前集缓冲，按倍速和剩余片长安排下一集预加载，减少重复请求。' '' '使用原包名和原证书覆盖升级。保留左上角透明时钟、右下角网速、账号和观看记录。电视弱网表现仍需实机验证。' '' >> NOTES.md
+          elif [[ "$VERSION_NAME" == '0.11.22-android14-transitions' ]]; then
             printf '%s\n' '时钟移到播放画面左上角，字号略微缩小。时钟和右下角的缓冲网速都去掉了黑色底块，只保留轻微文字阴影。' '' '使用原包名和原证书覆盖升级。本次仅调整显示布局。' '' >> NOTES.md
           elif [[ "$VERSION_NAME" == '0.11.21-android14-transitions' ]]; then
             printf '%s\n' '播放页右上角显示时间；缓冲时的网速和加载动画移到右下角，移除画面中央的缓冲提示。保留原生播放器、换集预加载、手机菜单、账号和观看记录。' '' '本地流畅度采样和布局验证范围见源码中的 kotlin-tv/PLAYBACK_STATUS_2026_12_16.md；本次不将未复现的电视卡顿宣称已修复。使用原包名和原证书覆盖升级。' '' >> NOTES.md

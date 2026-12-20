@@ -14,6 +14,16 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class TvPlaybackBufferTest {
+    @Test fun warmingProtectsCurrentPlaybackAndAvoidsExpiringBeforeTransition() {
+        assertFalse(TvPlaybackBuffer.canWarmNext(150_000, 30_000, 1f))
+        assertFalse(TvPlaybackBuffer.canWarmNext(60_000, 6_000, 1f))
+        assertTrue(TvPlaybackBuffer.canWarmNext(60_000, 15_000, 1f))
+        assertFalse(TvPlaybackBuffer.canWarmNext(60_000, 15_000, 2f))
+        assertTrue(TvPlaybackBuffer.canWarmNext(150_000, 30_000, 2f))
+        assertTrue(TvPlaybackBuffer.canWarmNext(4_000, 4_000, 1f))
+        assertFalse(TvPlaybackBuffer.canWarmNext(4_000, 1_000, 1f))
+    }
+
     @Test fun successorStopsLoadingAtTheSharedPlaybackMemoryBudget() {
         val control=TvPlaybackBuffer.create()
         val player=PlayerId("budget-fixture")

@@ -59,7 +59,7 @@ internal object MobilePlayback {
         .build()
 
     fun model(id: String, device: Map<String, String>, http: OkHttpClient,
-              signer: MobilePlaybackSigner, now: Long, allowFallback: Boolean = true): JSONObject {
+              signer: MobilePlaybackSigner, now: Long, allowFallback: Boolean = true, preferTab: Boolean = false): JSONObject {
         require(id.matches(Regex("[0-9]{1,30}")))
         RequestScope.ensureActive()
         val budget = Budget(http, if (allowFallback) 8000 else 2000)
@@ -68,6 +68,26 @@ internal object MobilePlayback {
             // No new request or remaining-time check is needed for an already usable response.
             if (!model.has("video_list") || PlaybackModels.renditions(model).isNotEmpty()) return model
             return requirePlayable(compatibleModel(model, budget.http(), budget.deadline))
+        }
+        // Adapted from jackotom/hongguo-drama v10.0.1. The multi-tier route can supply
+        // Full HD directly. Count it against the same deadline and never probe that host twice.
+        var tabFailure: IOException? = null
+        if (preferTab) {
+            val tab = try { videoTabModel(id, device, budget.http(2000), signer, now) }
+            catch (failure: IOException) {
+                rethrowCancellation(failure)
+                if (!allowFallback || (failure !is EmptyPlaybackResponseException && !modelTimedOut(failure))) throw failure
+                tabFailure = failure
+                null
+            }
+            if (tab != null) {
+                try { return playable(tab) }
+                catch (failure: IOException) {
+                    rethrowCancellation(failure)
+                    if (!allowFallback || !codecFailure(failure)) throw failure
+                    tabFailure = failure
+                }
+            }
         }
         var primaryFailure: IOException? = null
         val primary = try { playerModel(id, device, budget.http(3500), signer, now) }
@@ -81,7 +101,7 @@ internal object MobilePlayback {
             try { return playable(primary) }
             catch (failure: IOException) {
                 RequestScope.ensureActive()
-                if (!allowFallback || !codecFailure(failure)) throw failure
+                if (!allowFallback || preferTab || !codecFailure(failure)) throw failure
                 // A valid single-episode response can have no native codec while the tab has one.
                 // This is codec recovery on the same identity, never session/SDK recovery.
                 try { return playable(videoTabModel(id, device, budget.http(), signer, now)) }
@@ -97,7 +117,8 @@ internal object MobilePlayback {
             }
         }
         val failures = mutableListOf(checkNotNull(primaryFailure))
-        for (host in tabHosts) {
+        tabFailure?.let { failures += it }
+        for (host in if (preferTab) tabHosts.drop(1) else tabHosts) {
             val tab = try { videoTabModel(id, device, budget.http(2000), signer, now, host) }
             catch (failure: IOException) {
                 RequestScope.ensureActive()
@@ -117,7 +138,7 @@ internal object MobilePlayback {
             }
         }
         // A timeout is not evidence that an identity expired; only five truly empty models are.
-        failures.firstOrNull { modelTimedOut(it) }?.let { throw it }
+        failures.firstOrNull { modelTimedOut(it) || codecFailure(it) }?.let { throw it }
         // Keep the empty-response classification limited to model HTTP responses, not empty VOD.
         val last = playerModel(id, device, budget.http(), signer, now, tabHosts.last())
         return playable(last)

@@ -98,14 +98,16 @@ class PlaybackCodedSizeTest {
         assertEquals(1, paths.count { it.contains("video_tab") })
     }
 
-    @Test fun optionalFullHdIsVerifiedAndRetainsThePrimaryLadder() {
+    @Test fun multiTierFullHdIsVerifiedAndRetainsLowerQualityWithoutAnExtraRequest() {
         val paths = mutableListOf<String>()
-        val http = http(model(Triple("primary", 720, 1280)), model(Triple("upgrade", 1080, 1920)),
+        val http = http(model(Triple("primary", 720, 1280)),
+            model(Triple("upgrade", 1080, 1920), Triple("primary", 720, 1280)),
             mapOf("/primary" to (720 to 1280), "/upgrade" to (1080 to 1920)), paths)
         val opened = checkNotNull(openStream(http, ContentRepository(http), "101", 1080, { true }) { true })
         try {
             assertEquals(1080, opened.track?.width)
             assertEquals(setOf(720, 1080), opened.tiers.map { it.quality }.toSet())
+            assertFalse(paths.contains("/novel/player/video_model/v1/"))
         } finally { opened.video.close() }
         assertEquals(1, paths.count { it == "/upgrade" })
     }

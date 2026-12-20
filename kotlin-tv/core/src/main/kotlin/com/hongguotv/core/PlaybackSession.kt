@@ -29,19 +29,19 @@ internal class PlaybackSession(
 
     fun existing(): Map<String, String>? = synchronized(lock) { identity }
 
-    fun model(id: String, allowIdentityRecovery: Boolean = true): JSONObject {
+    fun model(id: String, allowIdentityRecovery: Boolean = true, preferTab: Boolean = false): JSONObject {
         require(id.matches(Regex("[0-9]{1,30}")))
         val initial = if (allowIdentityRecovery) device() else existing()
             ?: throw IOException("播放设备尚未就绪")
         return try {
-            MobilePlayback.model(id, initial, http, signer, clock(), allowFallback = allowIdentityRecovery)
+            MobilePlayback.model(id, initial, http, signer, clock(), allowFallback = allowIdentityRecovery, preferTab = preferTab)
         } catch (empty: EmptyPlaybackResponseException) {
             RequestScope.ensureActive()
             if (!allowIdentityRecovery) throw empty
             // Concurrent calls that failed on the same identity join one refresh.
             val fresh = acquire(initial)
             try {
-                MobilePlayback.model(id, fresh, http, signer, clock())
+                MobilePlayback.model(id, fresh, http, signer, clock(), preferTab = preferTab)
             } catch (again: EmptyPlaybackResponseException) {
                 synchronized(lock) {
                     // An older response must not cool down an already replaced identity.

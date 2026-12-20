@@ -17,10 +17,17 @@ internal object TvPlaybackBuffer {
     const val TARGET_BYTES = 12 * 1024 * 1024
     const val NEXT_DURATION_US = 3_000_000L
 
+    // Queued sources expire after 120s. Plan in wall time so fast playback cannot
+    // borrow bandwidth from the current episode when only a few seconds remain buffered.
+    fun canWarmNext(remainingMs: Long, bufferedMs: Long, speed: Float): Boolean {
+        if (remainingMs <= 0 || speed <= 0f || !speed.isFinite()) return false
+        return remainingMs <= 90_000 * speed && (bufferedMs >= remainingMs || bufferedMs >= 12_000 * speed)
+    }
+
     fun create(): LoadControl {
         val control = DefaultLoadControl.Builder()
             .setAllocator(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
-            .setBufferDurationsMs(15_000, 30_000, 1_000, 2_000)
+            .setBufferDurationsMs(25_000, 45_000, 1_500, 4_000)
             .setTargetBufferBytes(TARGET_BYTES)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()

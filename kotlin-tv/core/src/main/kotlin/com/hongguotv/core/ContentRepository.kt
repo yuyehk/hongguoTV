@@ -413,19 +413,35 @@ class ContentRepository(
         }
         return result
     }
-    private fun webSearch(keyword: String,page: Int,type: ContentType): CatalogPage {
-        val url="$site/api/search/result/?query=${Signer.encode(keyword)}&page=$page"
-        val body=try { text(url, client = searchSession.transport) } catch(e: ContentHttpException) {
-            RequestScope.ensureActive()
-            if (e.statusCode == 444) {
-                rememberAppSearchRoute(type to keyword)
-                if (page > 1) throw SearchSessionExpiredException()
-                return appSearchAll(keyword, page, type)
+    // N3urda/hongguoTV 2ee8394: a blocked web page must not be parsed as an empty result.
+    private fun searchPageBody(url: String, retryTransient: Boolean): String? {
+        val body = try {
+            try {
+                text(url, retryTransient = retryTransient, client = searchSession.transport)
+            } catch (error: ContentHttpException) {
+                if (retryTransient || error.statusCode !in 502..504) throw error
+                RequestScope.ensureActive()
+                text(url, client = searchSession.transport)
             }
-            if(e.statusCode !in 502..504 || Thread.currentThread().isInterrupted) throw e
-            text(url, client = searchSession.transport) // One bounded retry for a transient gateway error.
+        } catch (error: ContentHttpException) {
+            RequestScope.ensureActive()
+            if (error.statusCode == 403 || error.statusCode == 444) return null
+            throw error
         }
         RequestScope.ensureActive()
+        return body.removePrefix("\uFEFF").takeUnless { it.trimStart().startsWith("<") }
+    }
+
+    private fun recoverWebsiteSearch(keyword: String, page: Int, type: ContentType?): CatalogPage {
+        rememberAppSearchRoute(type to keyword)
+        if (page > 1) throw SearchSessionExpiredException()
+        return appSearchAll(keyword, page, type)
+    }
+
+    private fun webSearch(keyword: String,page: Int,type: ContentType): CatalogPage {
+        val url="$site/api/search/result/?query=${Signer.encode(keyword)}&page=$page"
+        val body = searchPageBody(url, retryTransient = false)
+            ?: return recoverWebsiteSearch(keyword, page, type)
         val data=try { JSONObject(body) } catch(e: org.json.JSONException) { throw IOException("搜索数据格式异常，请稍后重试",e) }
         val rows=data.optJSONArray("searchList") ?: throw IOException("搜索数据结构已变化")
         if(data.optInt("pageNum",page)!=page) throw IOException("搜索分页信息异常，请重新搜索")
@@ -458,7 +474,13 @@ class ContentRepository(
             if(it.passback.isNotBlank()) values["passback"]=it.passback
         }
         val signed=identity.signer.sign("https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",values)
-        val result = SearchPayload.parse(searchSession.fetch(signed, identity), type, keyword)
+        val result = try {
+            SearchPayload.parse(searchSession.fetch(signed, identity), type, keyword)
+        } catch (missing: SearchTabMissingException) {
+            // Mark just this tab exhausted. The other tab keeps its own continuation cursor.
+            rememberSearchCursor(type, keyword, page, SearchCursor("", "", null, clock(), false, identity))
+            throw missing
+        }
         rememberSearchCursor(type, keyword, page, SearchCursor(result.searchId, result.passback,
             result.nextOffset, clock(), result.hasMore, identity))
         return CatalogPage(result.items, result.hasMore && page < 100)
@@ -506,19 +528,8 @@ class ContentRepository(
         val route = type to keyword
         if (synchronized(appSearchRoutes) { route in appSearchRoutes })
             return appSearchAll(keyword, page, type)
-        val raw =
-            try { text(
-                "$site/api/search/result?query=${Signer.encode(keyword)}&page=$page",
-                retryTransient = true,
-                client = searchSession.transport,
-            ) } catch (problem: ContentHttpException) {
-                RequestScope.ensureActive()
-                if (problem.statusCode != 444) throw problem
-                rememberAppSearchRoute(route)
-                if (page > 1) throw SearchSessionExpiredException()
-                return appSearchAll(keyword, page, type)
-            }
-        RequestScope.ensureActive()
+        val raw = searchPageBody("$site/api/search/result?query=${Signer.encode(keyword)}&page=$page", retryTransient = true)
+            ?: return recoverWebsiteSearch(keyword, page, type)
         val section =
             try {
                 JSONObject(raw)
@@ -551,8 +562,18 @@ class ContentRepository(
 
     private fun appSearchAll(keyword: String, page: Int, type: ContentType?): CatalogPage {
         val types = type?.let { listOf(it) } ?: ContentType.entries
-        // A later-page failure cannot silently switch tab offsets or return a partial cross-tab list.
-        val pages = types.map { RequestScope.ensureActive(); appSearch(keyword, page, it) }
+        val pages = types.mapNotNull { category ->
+            RequestScope.ensureActive()
+            try {
+                appSearch(keyword, page, category)
+            } catch (missing: SearchTabMissingException) {
+                if (type != null) throw missing
+                null
+            } catch (error: ContentHttpException) {
+                throw SearchUnavailableException("备用搜索请求失败（HTTP ${error.statusCode}）", error)
+            }
+        }
+        if (pages.isEmpty()) throw SearchUnavailableException("搜索服务未提供短剧或漫剧，请稍后重试")
         return CatalogPage(SearchPayload.prioritize(pages.flatMap { it.items }.distinctBy { it.id }, keyword),
             pages.any { it.hasMore })
     }
@@ -771,10 +792,10 @@ class ContentRepository(
     }
 
     /** Recover an empty direct model through our own anonymous SDK session, then reuse it. */
-    private fun playbackModel(id: String, allowIdentityRecovery: Boolean): JSONObject {
+    private fun playbackModel(id: String, allowIdentityRecovery: Boolean, preferTab: Boolean): JSONObject {
         if (sdkPlaybackPreferred) return MobilePlayback.compatibleModel(sdkPlaybackSession.model(id, allowIdentityRecovery), http)
         return try {
-            playbackSession.model(id, allowIdentityRecovery)
+            playbackSession.model(id, allowIdentityRecovery, preferTab)
         } catch (empty: EmptyPlaybackResponseException) {
             RequestScope.ensureActive()
             // Speculative preload may use an established SDK session, but cannot start a new recovery.
@@ -790,11 +811,12 @@ class ContentRepository(
     /** Anonymous playback protocols; retain legacy media parsing for older fallback models. */
     @JvmOverloads
     fun streamLadder(id: String, allowIdentityRecovery: Boolean = true, preferredQuality: Int? = null): StreamLadder {
-        val model = playbackModel(id, allowIdentityRecovery)
+        val preferTab = (preferredQuality ?: 0) >= 1080 && !sdkPlaybackPreferred
+        val model = playbackModel(id, allowIdentityRecovery, preferTab)
         val current = PlaybackModels.renditions(model)
         if (current.isNotEmpty()) {
             val identity = playbackSession.existing()
-            val upgrades = if (allowIdentityRecovery && preferredQuality != null && preferredQuality > 0 &&
+            val upgrades = if (!preferTab && allowIdentityRecovery && preferredQuality != null && preferredQuality > 0 &&
                 current.none { it.quality >= preferredQuality } && identity != null) {
                 MobilePlayback.preferredQuality(id, identity, http, MobilePlayback.signer, clock(), preferredQuality)
                     .filter { row -> current.none { it.url == row.url } }

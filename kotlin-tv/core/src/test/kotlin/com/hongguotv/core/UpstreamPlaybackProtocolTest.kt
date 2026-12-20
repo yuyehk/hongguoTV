@@ -191,7 +191,7 @@ class UpstreamPlaybackProtocolTest {
         assertEquals("1", requests.last().url.queryParameter("codec_type"))
     }
 
-    @Test fun preferred1080KeepsThePrimary720AndAddsOnlyOneOptionalTabLookup() {
+    @Test fun preferred1080UsesTheTabDirectlyAndPreloadsWithOneRequest() {
         val requests = mutableListOf<Request>()
         val high = model().apply { getJSONObject("video_list").getJSONObject("v")
             .put("main_url", "https://example.test/episode-123-1080.mp4").put("vwidth", 1920).put("vheight", 1080) }
@@ -204,19 +204,50 @@ class UpstreamPlaybackProtocolTest {
         }
         val repository = ContentRepository(http, { 1800000000000L })
         val ladder = repository.streamLadder("123", preferredQuality = 1080)
-        assertEquals(720, ladder.renditions.single().quality)
-        assertEquals(1080, ladder.qualityUpgrades.single().quality)
-        assertEquals("https://example.test/episode-123-1080.mp4", ladder.qualityUpgrades.single().url)
-        assertEquals(listOf(singlePath, tabPath), requests.drop(1).map { it.url.encodedPath })
+        assertEquals(1080, ladder.renditions.single().quality)
+        assertTrue(ladder.qualityUpgrades.isEmpty())
+        assertEquals("https://example.test/episode-123-1080.mp4", ladder.renditions.single().url)
+        assertEquals(listOf(tabPath), requests.drop(1).map { it.url.encodedPath })
         assertEquals(1, requests.mapNotNull { it.url.queryParameter("device_id") }.distinct().size)
         requests.clear()
         val prefetch = repository.streamLadder("123", allowIdentityRecovery = false, preferredQuality = 1080)
-        assertEquals(720, prefetch.renditions.single().quality)
+        assertEquals(1080, prefetch.renditions.single().quality)
         assertTrue(prefetch.qualityUpgrades.isEmpty())
         assertEquals(1, requests.size)
     }
 
-    @Test fun optionalQualityTimeoutKeepsPrimaryButCancellationDoesNotReturnIt() {
+    @Test fun emptyTabIsNotProbedTwiceAndWrongEpisodeIsNeverUsed() {
+        for (scenario in listOf("empty", "other", "denied", "allEmpty")) {
+            val requests = mutableListOf<Request>()
+            val http = client(requests) { request ->
+                when {
+                    scenario == "allEmpty" -> 200 to ""
+                    request.method == "POST" -> 200 to single()
+                    scenario == "denied" -> 403 to ""
+                    scenario == "other" -> 200 to batch().replace("123", "999")
+                    else -> 200 to ""
+                }
+            }
+            fun resolve() = MobilePlayback.model("123", device, http, unsigned, 1000, preferTab = true)
+            when (scenario) {
+                "empty" -> {
+                    assertEquals("h264", MobilePlayback.ladder(resolve()).renditions.single().codec)
+                    assertEquals(listOf(tabPath, singlePath), requests.map { it.url.encodedPath })
+                }
+                "allEmpty" -> {
+                    assertThrows(EmptyPlaybackResponseException::class.java) { resolve() }
+                    assertEquals(5, requests.size)
+                    assertEquals(5, requests.distinctBy { it.url.host to it.url.encodedPath }.size)
+                }
+                else -> {
+                    assertThrows(PlaybackSourceException::class.java) { resolve() }
+                    assertEquals(1, requests.size)
+                }
+            }
+        }
+    }
+
+    @Test fun tabTimeoutUsesSingleButCancellationStopsImmediately() {
         for (cancel in listOf(false, true)) {
             val requests = mutableListOf<Request>(); val scope = RequestScope()
             val http = client(requests) { request ->
@@ -237,7 +268,8 @@ class UpstreamPlaybackProtocolTest {
                 assertEquals(720, ladder.renditions.single().quality)
                 assertTrue(ladder.qualityUpgrades.isEmpty())
             }
-            assertEquals(3, requests.size) // Registration + primary + one optional request, no session rotation.
+            val expected = if (cancel) listOf(tabPath) else listOf(tabPath, singlePath)
+            assertEquals(expected, requests.drop(1).map { it.url.encodedPath })
         }
     }
 }
