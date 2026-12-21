@@ -196,6 +196,14 @@ class LivePlaybackRecoveryTest {
                     if (seenPlayers.add(player)) {
                         val frameEpisode = AtomicReference(player.currentMediaItem?.mediaId.orEmpty())
                         player.addAnalyticsListener(object : AnalyticsListener {
+                            override fun onRendererReadyChanged(eventTime: AnalyticsListener.EventTime, rendererIndex: Int,
+                                rendererTrackType: Int, isRendererReady: Boolean) {
+                                event("renderer-ready", "episodeId" to frameEpisode.get(), "index" to rendererIndex,
+                                    "trackType" to rendererTrackType, "ready" to isRendererReady,
+                                    "positionMs" to eventTime.currentPlaybackPositionMs,
+                                    "currentBufferedMs" to player.bufferedPosition - player.currentPosition)
+                            }
+
                             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
                                 event("dropped-frames", "episodeId" to frameEpisode.get(), "count" to droppedFrames,
                                     "intervalMs" to elapsedMs, "positionMs" to eventTime.currentPlaybackPositionMs,

@@ -292,6 +292,7 @@ class MainActivity : Activity() {
     private var autoDowngrades = 0
     private val stallGuard = PlaybackStallGuard()
     private val health = PlaybackHealth()
+    private var renderTiming = EpisodeRenderTiming()
     private var freezeRetried = false
     private var deferPrefetchUntil = 0L
 
@@ -2767,6 +2768,7 @@ class MainActivity : Activity() {
         var firstReady=true; var firstFrame=true
         stallGuard.beginEpisode(resetRetry = !recovering && !autoDowngrade)
         health.reset()
+        renderTiming.clearPressure()
         if (!recovering && !autoDowngrade) freezeRetried = false
         deferPrefetchUntil = 0
         playerBackPress = null
@@ -2828,7 +2830,8 @@ class MainActivity : Activity() {
             attemptedQuality=codedQuality(opened); currentTrack=opened.track; currentRendition=opened.rendition; currentTiers=opened.tiers
             val p=player ?: run {
                 val load=TvPlaybackBuffer.create()
-                val renderers=TvPlaybackBuffer.renderers(this)
+                renderTiming = EpisodeRenderTiming()
+                val renderers=TvPlaybackBuffer.renderers(this, renderTiming)
                 ExoPlayer.Builder(this,renderers).setLoadControl(load).build().also {
                     player=it; playerView?.player=it
                     it.preloadConfiguration=ExoPlayer.PreloadConfiguration(TvPlaybackBuffer.NEXT_DURATION_US)
@@ -2846,7 +2849,8 @@ class MainActivity : Activity() {
                     if (state == Player.STATE_BUFFERING) {
                         val position = p.currentPosition
                         if (!firstReady) android.util.Log.i("HongguoTV",
-                            "Rebuffer posMs=$position currentMs=${p.bufferedPosition-position} totalMs=${p.totalBufferedDuration} quality=$attemptedQuality")
+                            "Rebuffer posMs=$position currentMs=${p.bufferedPosition-position} totalMs=${p.totalBufferedDuration} quality=$attemptedQuality " +
+                                renderTiming.diagnostics(android.os.SystemClock.elapsedRealtime()))
                         if (TvPlaybackBuffer.shouldYieldNext(p.duration - position,
                                 p.bufferedPosition - position, p.playbackParameters.speed)) cancelPrefetch()
                     }
@@ -2886,6 +2890,7 @@ class MainActivity : Activity() {
                     if(!active()) return
                     if(!playWhenReady) {
                         health.reset()
+                        renderTiming.clearPressure()
                         stallGuard.suspendObservation()
                         cancelPrefetch(resetBudget=true,keepQueued=episodePanel!=null)
                     }
@@ -2895,6 +2900,7 @@ class MainActivity : Activity() {
                     if(!active()) return
                     if(reason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
                         health.reset()
+                        renderTiming.clearPressure()
                         stallGuard.suspendObservation()
                         cancelPrefetch(resetBudget=true)
                     }
@@ -2903,6 +2909,7 @@ class MainActivity : Activity() {
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) {
                     if(!sessionActive()) return
                     health.reset()
+                    renderTiming.clearPressure()
                     val queued=queuedNext
                     if(queued!=null && newPosition.mediaItem?.mediaId==data.episodes[queued.index] &&
                         newPosition.mediaItem?.mediaId!=currentId) {
@@ -3066,8 +3073,9 @@ class MainActivity : Activity() {
         }
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
         val fixed = fullHdLocked()
+        val underPressure = now < deferPrefetchUntil || (fixed && renderTiming.underPressure(now))
         if(readySince==0L || now-readySince<3000 ||
-            !TvPlaybackBuffer.canWarmNext(p.duration - position, buffered, speed, fixed, now < deferPrefetchUntil)) return
+            !TvPlaybackBuffer.canWarmNext(p.duration - position, buffered, speed, fixed, underPressure)) return
         val retryInterval = if (fixed && remaining <= 22_000) 5_000 else 15_000
         if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<retryInterval) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
@@ -3223,6 +3231,16 @@ class MainActivity : Activity() {
             private var lastAudioReport = -10_000L
             private var underruns = 0
 
+            override fun onRendererReadyChanged(eventTime: AnalyticsListener.EventTime, rendererIndex: Int,
+                rendererTrackType: Int, isRendererReady: Boolean) {
+                if (player === p) renderTiming.readiness(rendererTrackType, isRendererReady)
+            }
+
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) {
+                if (player === p && p.isPlaying && fullHdLocked())
+                    renderTiming.droppedFrames(eventTime.realtimeMs, droppedFrames, elapsedMs)
+            }
+
             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime,
                 decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
                 if (player === p) android.util.Log.i("HongguoTV", "Video decoder=$decoderName initMs=$initializationDurationMs")
@@ -3232,14 +3250,18 @@ class MainActivity : Activity() {
                 bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
                 if (player !== p || !p.playWhenReady) return
                 health.audioUnderrun()
-                if (fullHdLocked()) deferPrefetchUntil = maxOf(deferPrefetchUntil, eventTime.realtimeMs + 5_000)
+                if (fullHdLocked()) {
+                    renderTiming.protectAudio(eventTime.realtimeMs)
+                    deferPrefetchUntil = maxOf(deferPrefetchUntil, eventTime.realtimeMs + 5_000)
+                }
                 underruns++
                 if (eventTime.realtimeMs - lastAudioReport < 10_000) return
                 lastAudioReport = eventTime.realtimeMs
                 val position = p.currentPosition
                 android.util.Log.w("HongguoTV", "Audio underruns=$underruns episode=${episodeIndex+1} posMs=$position " +
                     "currentMs=${p.bufferedPosition-position} totalMs=${p.totalBufferedDuration} " +
-                    "audioCapacityMs=$bufferSizeMs feedGapMs=$elapsedSinceLastFeedMs quality=$attemptedQuality")
+                    "audioCapacityMs=$bufferSizeMs feedGapMs=$elapsedSinceLastFeedMs quality=$attemptedQuality " +
+                    renderTiming.diagnostics(eventTime.realtimeMs))
             }
 
             override fun onVideoFrameProcessingOffset(

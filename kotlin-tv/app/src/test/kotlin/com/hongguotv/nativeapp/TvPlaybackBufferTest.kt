@@ -1,19 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.C
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class TvPlaybackBufferTest {
+    @Test fun episodeFactoryKeepsMedia3ClockAndVideoDecoderWithAudioFirst() {
+        val factory = TvPlaybackBuffer.renderers(RuntimeEnvironment.getApplication(), EpisodeRenderTiming())
+        val renderers = factory.createRenderers(Handler(Looper.getMainLooper()),
+            object : VideoRendererEventListener {}, object : AudioRendererEventListener {}, {}, {})
+        try {
+            assertEquals(C.TRACK_TYPE_AUDIO, renderers.first().trackType)
+            assertNotNull(renderers.first().mediaClock)
+            assertTrue(renderers[1] is MediaCodecVideoRenderer)
+            assertEquals(1, renderers.count { it.trackType == C.TRACK_TYPE_AUDIO })
+            assertEquals(1, renderers.count { it.trackType == C.TRACK_TYPE_VIDEO })
+            assertTrue(renderers.any { it.trackType == C.TRACK_TYPE_TEXT })
+        } finally {
+            renderers.forEach { it.release() }
+        }
+    }
+
     @Test fun warmingProtectsCurrentPlaybackAndAvoidsExpiringBeforeTransition() {
         assertFalse(TvPlaybackBuffer.canWarmNext(150_000, 30_000, 1f))
         assertFalse(TvPlaybackBuffer.canWarmNext(60_000, 6_000, 1f))

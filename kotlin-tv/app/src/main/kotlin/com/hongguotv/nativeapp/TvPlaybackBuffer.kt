@@ -3,9 +3,12 @@ package com.hongguotv.nativeapp
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -16,10 +19,13 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 
 /** One shared player allocator bounds the current episode and its prepared successor. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -63,7 +69,16 @@ internal object TvPlaybackBuffer {
         sdk >= 31 && mime == MimeTypes.AUDIO_AAC && softwareOnly && !protectedPath
 
     @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
-    fun renderers(context: Context): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+    fun renderers(context: Context, timing: EpisodeRenderTiming): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+        override fun createRenderers(
+            eventHandler: Handler,
+            videoRendererEventListener: VideoRendererEventListener,
+            audioRendererEventListener: AudioRendererEventListener,
+            textRendererOutput: TextOutput,
+            metadataRendererOutput: MetadataOutput,
+        ): Array<Renderer> = super.createRenderers(eventHandler, videoRendererEventListener,
+            audioRendererEventListener, textRendererOutput, metadataRendererOutput).also(timing::configure)
+
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val platform = super.getCodecAdapterFactory()
             val audio = DefaultMediaCodecAdapterFactory(context).forceDisableAsynchronous()
@@ -89,7 +104,7 @@ internal object TvPlaybackBuffer {
                 .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
                     .setTargetPcmBufferDurationUs(1_000_000).build())
                 .build())
-            .build()
+            .build().let(timing::observeSink)
     }.setEnableDecoderFallback(true)
         .setMediaCodecSelector(DecoderPolicy.selector(context, episode = true))
         // Queue roughly one more 30 fps frame with its original presentation timestamp.
