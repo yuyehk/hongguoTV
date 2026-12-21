@@ -9,6 +9,16 @@ class DecoderPolicyTest {
 
     @Test fun automaticKeepsDeviceRanking() {
         assertEquals(candidates, DecoderPolicy.order(candidates, DecoderMode.AUTO) { it.software })
+        assertEquals(DecoderMode.AUTO, DecoderPolicy.videoMode(DecoderMode.AUTO, episode = false))
+    }
+
+    @Test fun episodesPreferKnownHardwareAndRetainAllFallbacks() {
+        val input = listOf("software", "unknown", "hw1", "hw2", "unknown2")
+        val mode = DecoderPolicy.videoMode(DecoderMode.AUTO, episode = true)
+        assertEquals(listOf("hw1", "hw2", "unknown", "unknown2", "software"),
+            DecoderPolicy.order(input, mode, { it.startsWith("hw") }) { it == "software" })
+        assertEquals(DecoderMode.SOFTWARE, DecoderPolicy.videoMode(DecoderMode.SOFTWARE, episode = true))
+        assertEquals(DecoderMode.HARDWARE, DecoderPolicy.videoMode(DecoderMode.HARDWARE, episode = true))
     }
 
     @Test fun softwarePreferenceKeepsHardwareAsFallback() {

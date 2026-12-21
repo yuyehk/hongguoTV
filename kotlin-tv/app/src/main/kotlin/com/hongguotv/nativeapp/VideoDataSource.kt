@@ -4,17 +4,23 @@ package com.hongguotv.nativeapp
 // 视频数据源适配：连接播放器读取请求与底层视频数据处理。
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSpec
 import com.hongguotv.core.RemoteVideo
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class VideoDataSource(private val video: RemoteVideo, private val onReadFailure: (java.io.IOException) -> Unit = {}) : BaseDataSource(true) {
+class VideoDataSource(
+    private val video: RemoteVideo,
+    private val rangeTimeoutMs: Int = 0,
+    private val onReadFailure: (java.io.IOException) -> Unit = {},
+) : BaseDataSource(true) {
     private var position = 0L
     private var remaining = 0L
     private var reader: java.io.InputStream? = null
     private var rangeRemaining = 0
+    private var rangeDeadline = 0L
     private var opened = false
     private var uri: Uri? = null
 
@@ -55,8 +61,15 @@ class VideoDataSource(private val video: RemoteVideo, private val onReadFailure:
                 bytes.copyInto(target, targetOffset)
                 bytes.size
             } else {
+                // A paused progressive loader can outlive its HTTP call timeout. Resume at
+                // the first unread byte instead of treating a stale response as a media error.
+                if (reader != null && rangeTimeoutMs > 0 && SystemClock.elapsedRealtime() >= rangeDeadline) {
+                    reader?.close()
+                    reader = null
+                }
                 if (reader == null) {
                     rangeRemaining = minOf(512 * 1024L, remaining).toInt()
+                    rangeDeadline = SystemClock.elapsedRealtime() + rangeTimeoutMs
                     reader = video.openRead(position, rangeRemaining)
                 }
                 val n =

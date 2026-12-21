@@ -117,6 +117,7 @@ class LivePlaybackRecoveryTest {
         var seriesId: String? = null
         var oldAutoNext = false
         var oldSpeed = 1f
+        var oldQuality = 1080
         var settingsChanged = false
         try {
             activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
@@ -144,6 +145,7 @@ class LivePlaybackRecoveryTest {
                 val library = field("library") as Library
                 oldAutoNext = library.autoNext
                 oldSpeed = library.playbackSpeed
+                oldQuality = library.maxQuality
                 preferences = FeaturePreferences(context)
                 oldNextSeason = preferences!!.nextSeason
                 oldAutoSkip = preferences!!.autoSkipIncompatible
@@ -151,6 +153,7 @@ class LivePlaybackRecoveryTest {
                 settingsChanged = true
                 library.autoNext = true
                 library.playbackSpeed = 1f
+                library.maxQuality = 1080
                 preferences!!.nextSeason = false
                 preferences!!.autoSkipIncompatible = false
                 preferences!!.setSkip(detail.series.id, 0, 0)
@@ -160,7 +163,7 @@ class LivePlaybackRecoveryTest {
                     Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
                     Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
                     .apply { isAccessible = true }.invoke(activity, 0, 0L, true, false, false)
-                event("requested", "episodeId" to FIRST, "positionMs" to 0, "speed" to 1)
+                event("requested", "episodeId" to FIRST, "positionMs" to 0, "speed" to 1, "fixedQuality" to 1080)
             }
 
             val seenPlayers = Collections.newSetFromMap(IdentityHashMap<ExoPlayer, Boolean>())
@@ -168,6 +171,7 @@ class LivePlaybackRecoveryTest {
             val secondFrame = AtomicLong(-1)
             val firstFrameCount = AtomicLong()
             val secondFrameCount = AtomicLong()
+            val unexpectedSize = AtomicReference<String?>(null)
             var firstDuration = 0L
             var firstMaximum = 0L
             var firstObservedPosition: Long? = null
@@ -200,11 +204,22 @@ class LivePlaybackRecoveryTest {
                             override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
                                 bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
                                 event("audio-underrun", "positionMs" to eventTime.currentPlaybackPositionMs,
+                                    "audioBufferMs" to bufferSizeMs, "audioBufferBytes" to bufferSize,
+                                    "currentBufferedMs" to (player.bufferedPosition - player.currentPosition).coerceAtLeast(0),
                                     "bufferedMs" to eventTime.totalBufferedDurationMs, "sinceFeedMs" to elapsedSinceLastFeedMs)
                             }
                             override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
                                 initializedTimestampMs: Long, initializationDurationMs: Long) {
                                 event("video-decoder", "name" to decoderName, "initMs" to initializationDurationMs)
+                            }
+                            override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
+                                initializedTimestampMs: Long, initializationDurationMs: Long) {
+                                event("audio-decoder", "name" to decoderName, "initMs" to initializationDurationMs)
+                            }
+                            override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format,
+                                decoderReuseEvaluation: DecoderReuseEvaluation?) {
+                                event("audio-format", "mime" to format.sampleMimeType.orEmpty(),
+                                    "sampleRate" to format.sampleRate, "channels" to format.channelCount)
                             }
                             override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: Format,
                                 decoderReuseEvaluation: DecoderReuseEvaluation?) {
@@ -219,6 +234,7 @@ class LivePlaybackRecoveryTest {
                             }
                             override fun onPlaybackStateChanged(state: Int) {
                                 event("native-state", "state" to state, "episodeId" to frameEpisode.get(),
+                                    "currentBufferedMs" to (player.bufferedPosition - player.currentPosition).coerceAtLeast(0),
                                     "positionMs" to player.currentPosition, "bufferedMs" to player.totalBufferedDuration)
                                 if (state == Player.STATE_ENDED && player.currentMediaItem?.mediaId == FIRST) {
                                     endedFirst = true
@@ -231,7 +247,7 @@ class LivePlaybackRecoveryTest {
                             }
                             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
                                 newPosition: Player.PositionInfo, reason: Int) {
-                                if (reason == Player.DISCONTINUITY_REASON_SEEK && newPosition.positionMs > 1000) forbiddenSeek = true
+                                if (reason == Player.DISCONTINUITY_REASON_SEEK) forbiddenSeek = true
                                 if (oldPosition.mediaItem?.mediaId == FIRST && newPosition.mediaItem?.mediaId == SECOND) {
                                     naturalBoundary = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
                                     firstMaximum = maxOf(firstMaximum, oldPosition.positionMs)
@@ -240,22 +256,28 @@ class LivePlaybackRecoveryTest {
                                 }
                             }
                         })
-                        player.setVideoFrameMetadataListener { _, _, _, _ ->
+                        player.setVideoFrameMetadataListener { _, _, format, _ ->
+                            if (format.width != 1920 || format.height != 1080) {
+                                unexpectedSize.compareAndSet(null, "${format.width}x${format.height}")
+                            }
                             val now = SystemClock.elapsedRealtime()
                             when (frameEpisode.get()) {
                                 FIRST -> {
                                     firstFrameCount.incrementAndGet()
-                                    if (firstFrame.compareAndSet(-1, now)) event("first-observed-frame", "episodeId" to FIRST)
+                                    if (firstFrame.compareAndSet(-1, now)) event("first-observed-frame", "episodeId" to FIRST,
+                                        "width" to format.width, "height" to format.height)
                                 }
                                 SECOND -> {
                                     secondFrameCount.incrementAndGet()
-                                    if (secondFrame.compareAndSet(-1, now)) event("first-observed-frame", "episodeId" to SECOND)
+                                    if (secondFrame.compareAndSet(-1, now)) event("first-observed-frame", "episodeId" to SECOND,
+                                        "width" to format.width, "height" to format.height)
                                 }
                             }
                         }
                     }
                     check(playerFailure == null) { "Media3 error: $playerFailure" }
                     check(!forbiddenSeek) { "A seek occurred during natural-playback acceptance" }
+                    check(unexpectedSize.get() == null) { "Unexpected video size ${unexpectedSize.get()}" }
                     check(player.playbackParameters.speed == 1f) { "Playback speed changed" }
                     val id = player.currentMediaItem?.mediaId.orEmpty()
                     val position = player.currentPosition
@@ -286,10 +308,15 @@ class LivePlaybackRecoveryTest {
                     }
                     if (now - lastReport >= 10000) {
                         val counters = player.videoDecoderCounters?.also { it.ensureUpdated() }
+                        val audio = player.audioDecoderCounters?.also { it.ensureUpdated() }
                         event("progress", "episodeId" to id, "positionMs" to position,
                             "durationMs" to player.duration, "state" to player.playbackState,
                             "isPlaying" to player.isPlaying, "playlistItems" to player.mediaItemCount,
+                            "prefetchAttempts" to (field("prefetchAttempts") as Int),
+                            "metered" to (context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true),
+                            "currentBufferedMs" to (player.bufferedPosition - position).coerceAtLeast(0),
                             "bufferedMs" to player.totalBufferedDuration,
+                            "audioRendered" to (audio?.renderedOutputBufferCount ?: 0),
                             "rendered" to (counters?.renderedOutputBufferCount ?: 0),
                             "dropped" to (counters?.droppedBufferCount ?: 0),
                             "skipped" to (counters?.skippedOutputBufferCount ?: 0),
@@ -308,7 +335,8 @@ class LivePlaybackRecoveryTest {
                             tailDecodedPosition - (tailStartPosition ?: Long.MAX_VALUE) >= 5000)
                     assertTrue("Video frames must still advance near the actual episode tail",
                         tailDecodedPosition >= firstDuration - 1500)
-                    assertTrue("The natural episode boundary was not observed", naturalBoundary || endedFirst)
+                    assertTrue("Media3 must automatically advance the preloaded playlist", naturalBoundary)
+                    assertEquals("Both episodes must use one player", 1, seenPlayers.size)
                     assertTrue("The first episode did not reach its actual tail", firstMaximum >= firstDuration - 1500)
                     assertTrue("Wall-clock duration must cover the full first episode",
                         secondFrame.get() - firstFrame.get() >= firstDuration - 2500)
@@ -340,7 +368,7 @@ class LivePlaybackRecoveryTest {
         } finally {
             ui {
                 if (settingsChanged) {
-                    (field("library") as Library).apply { autoNext = oldAutoNext; playbackSpeed = oldSpeed }
+                    (field("library") as Library).apply { autoNext = oldAutoNext; playbackSpeed = oldSpeed; maxQuality = oldQuality }
                     preferences?.apply {
                         nextSeason = oldNextSeason
                         autoSkipIncompatible = oldAutoSkip

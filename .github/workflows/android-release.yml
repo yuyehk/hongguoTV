@@ -127,7 +127,9 @@ jobs:
           cd release-output
           sha256sum "$APK_NAME" "hongguotv-$VERSION_NAME-source.zip" build-verification.json > SHA256SUMS
           printf '%s\n' "Android 14 定制版 $VERSION_NAME" '' > NOTES.md
-          if [[ "$VERSION_NAME" == '0.11.23-android14-transitions' ]]; then
+          if [[ "$VERSION_NAME" == '0.11.24-android14-transitions' ]]; then
+            printf '%s\n' '正片默认固定 1080P。播放和预加载都会核对视频尺寸，没有合适的 1080P 片源时可手动切换清晰度。' '' '优先使用兼容的硬件视频解码器，调整音频供给。下一集在靠近片尾时预加载，音频供给不足时再推迟。保留手动选择解码器和清晰度的功能。' '' '使用原包名和原证书覆盖升级。账号和观看记录的存储方式未改动。' '' >> NOTES.md
+          elif [[ "$VERSION_NAME" == '0.11.23-android14-transitions' ]]; then
             printf '%s\n' '修复搜索返回异常网页、缺少分类时无法显示或翻页的问题。优先尝试高清多档片源，保留单集回退。增加当前集缓冲，按倍速和剩余片长安排下一集预加载，减少重复请求。' '' '使用原包名和原证书覆盖升级。保留左上角透明时钟、右下角网速、账号和观看记录。电视弱网表现仍需实机验证。' '' >> NOTES.md
           elif [[ "$VERSION_NAME" == '0.11.22-android14-transitions' ]]; then
             printf '%s\n' '时钟移到播放画面左上角，字号略微缩小。时钟和右下角的缓冲网速都去掉了黑色底块，只保留轻微文字阴影。' '' '使用原包名和原证书覆盖升级。本次仅调整显示布局。' '' >> NOTES.md

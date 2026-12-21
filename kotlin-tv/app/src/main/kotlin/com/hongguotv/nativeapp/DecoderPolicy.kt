@@ -4,7 +4,9 @@ package com.hongguotv.nativeapp
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import com.hongguotv.core.Rendition
 
 internal enum class DecoderMode(val label: String) {
     AUTO("自动"), HARDWARE("硬件优先"), SOFTWARE("软件优先")
@@ -20,17 +22,43 @@ internal object DecoderPolicy {
 
     fun modeLabel(context: Context) = mode(context).label
 
-    fun <T> order(candidates: List<T>, mode: DecoderMode, software: (T) -> Boolean): List<T> = when (mode) {
+    fun videoMode(mode: DecoderMode, episode: Boolean): DecoderMode =
+        if (episode && mode == DecoderMode.AUTO) DecoderMode.HARDWARE else mode
+
+    fun <T> order(candidates: List<T>, mode: DecoderMode, accelerated: (T) -> Boolean = { false },
+        software: (T) -> Boolean): List<T> = when (mode) {
         DecoderMode.AUTO -> candidates
-        DecoderMode.HARDWARE -> candidates.sortedBy { if (software(it)) 1 else 0 }
+        DecoderMode.HARDWARE -> candidates.sortedBy { when {
+            software(it) -> 2
+            accelerated(it) -> 0
+            else -> 1
+        } }
         DecoderMode.SOFTWARE -> candidates.sortedBy { if (software(it)) 0 else 1 }
     }
 
-    fun selector(context: Context): MediaCodecSelector {
-        val selected = mode(context)
+    fun selector(context: Context, episode: Boolean = false): MediaCodecSelector {
+        val selected = videoMode(mode(context), episode)
         return MediaCodecSelector { mime, secure, tunneling ->
-            order(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling), selected) { it.softwareOnly }
+            val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+            if (secure || tunneling || !MimeTypes.isVideo(mime)) codecs
+            else order(codecs, selected, { it.hardwareAccelerated }) { it.softwareOnly }
         }
+    }
+
+    // A hint for equivalent Full HD sources only. Older devices may not report acceleration.
+    fun episodeHardwarePreference(context: Context): ((Rendition) -> Boolean)? =
+        if (mode(context) == DecoderMode.SOFTWARE) null else ::hasHardware
+
+    private fun hasHardware(rendition: Rendition): Boolean {
+        val mime = CodecCapabilities.mime(rendition.codec) ?: return false
+        val width = rendition.width?.takeIf { it > 0 } ?: return false
+        val height = rendition.height?.takeIf { it > 0 } ?: return false
+        return runCatching {
+            MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false).any {
+                it.hardwareAccelerated && !it.softwareOnly &&
+                    it.isVideoSizeAndRateSupported(width, height, -1.0)
+            }
+        }.getOrDefault(false)
     }
 
     fun showChooser(activity: Activity, onChanged: () -> Unit) {

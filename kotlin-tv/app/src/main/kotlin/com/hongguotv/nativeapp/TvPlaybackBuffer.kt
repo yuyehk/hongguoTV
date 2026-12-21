@@ -2,15 +2,20 @@
 package com.hongguotv.nativeapp
 
 import android.content.Context
+import android.os.Build
 import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
+import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
@@ -21,12 +26,23 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 internal object TvPlaybackBuffer {
     const val TARGET_BYTES = 12 * 1024 * 1024
     const val NEXT_DURATION_US = 3_000_000L
+    const val LOAD_CHECK_BYTES = 128 * 1024
+    private const val NEXT_READY_US = 12_000_000L
 
     // Queued sources expire after 120s. Plan in wall time so fast playback cannot
     // borrow bandwidth from the current episode when only a few seconds remain buffered.
-    fun canWarmNext(remainingMs: Long, bufferedMs: Long, speed: Float): Boolean {
+    fun canWarmNext(remainingMs: Long, bufferedMs: Long, speed: Float,
+        fullHd: Boolean = false, underPressure: Boolean = false): Boolean {
         if (remainingMs <= 0 || speed <= 0f || !speed.isFinite()) return false
-        return remainingMs <= 90_000 * speed && (bufferedMs >= remainingMs || bufferedMs >= 12_000 * speed)
+        // Reserve one normal network timeout for the successor even after an audio gap.
+        // The last part of a fully buffered episode needs no additional bandwidth.
+        val window = when {
+            underPressure -> 22_000
+            fullHd -> 45_000
+            else -> 90_000
+        }
+        val reserve = if (fullHd && remainingMs > 22_000 * speed) 25_000 else 12_000
+        return remainingMs <= window * speed && (bufferedMs >= remainingMs || bufferedMs >= reserve * speed)
     }
 
     // A decoder/audio stall can report BUFFERING even with tens of seconds of media ready.
@@ -34,7 +50,34 @@ internal object TvPlaybackBuffer {
     fun shouldYieldNext(remainingMs: Long, bufferedMs: Long, speed: Float): Boolean =
         remainingMs <= 0 || (bufferedMs < remainingMs && bufferedMs < 5_000 * speed)
 
+    // Once the current item is cached through the end, Media3 loads its successor as a
+    // regular period. Its negative position is the unplayed time in the current item.
+    fun withinQueueBudget(positionUs: Long, totalBufferedUs: Long, speed: Float): Boolean {
+        if (positionUs >= 0 || positionUs == C.TIME_UNSET || positionUs == C.TIME_END_OF_SOURCE) return true
+        val queuedUs = totalBufferedUs + positionUs
+        val targetUs = if (-positionUs > NEXT_READY_US * speed) NEXT_DURATION_US else NEXT_READY_US
+        return queuedUs < targetUs * speed.coerceAtLeast(1f)
+    }
+
+    fun useSynchronousAac(sdk: Int, mime: String?, softwareOnly: Boolean, protectedPath: Boolean): Boolean =
+        sdk >= 31 && mime == MimeTypes.AUDIO_AAC && softwareOnly && !protectedPath
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.ExperimentalApi::class)
     fun renderers(context: Context): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+        override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
+            val platform = super.getCodecAdapterFactory()
+            val audio = DefaultMediaCodecAdapterFactory(context).forceDisableAsynchronous()
+            return MediaCodecAdapter.Factory { config ->
+                val info = config.codecInfo
+                val direct = useSynchronousAac(Build.VERSION.SDK_INT, config.format.sampleMimeType,
+                    info.softwareOnly, config.crypto != null || info.secure || info.tunneling)
+                android.util.Log.i("HongguoTV", "Codec adapter=${info.name} hardware=${info.hardwareAccelerated} directAac=$direct")
+                // Keep video on Media3's platform adapter. For plain software AAC, avoid
+                // two additional callback/queueing threads competing to feed the sink.
+                (if (direct) audio else platform).createAdapter(config)
+            }
+        }
+
         override fun buildAudioSink(
             context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean,
         ): AudioSink = DefaultAudioSink.Builder(context)
@@ -42,10 +85,17 @@ internal object TvPlaybackBuffer {
             .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
             // Reserve one second for short scheduling gaps on busy devices. Encoded passthrough
             // and offload retain the Media3 defaults.
-            .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
-                .setTargetPcmBufferDurationUs(1_000_000).build())
+            .setAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context)
+                .setAudioTrackBufferSizeProvider(DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setTargetPcmBufferDurationUs(1_000_000).build())
+                .build())
             .build()
-    }.setEnableDecoderFallback(true).setMediaCodecSelector(DecoderPolicy.selector(context))
+    }.setEnableDecoderFallback(true)
+        .setMediaCodecSelector(DecoderPolicy.selector(context, episode = true))
+        // Queue roughly one more 30 fps frame with its original presentation timestamp.
+        // Allow the renderer to report its next deadline instead of polling between frames.
+        .setVideoRendererEarlySchedulingThresholdUs(83_000L)
+        .setEnableMediaCodecVideoRendererDurationToProgressUs(true)
 
     fun create(): LoadControl {
         val control = DefaultLoadControl.Builder()
@@ -63,14 +113,17 @@ internal object TvPlaybackBuffer {
             override fun getAllocator(playerId: PlayerId) = control.getAllocator(playerId)
             override fun getBackBufferDurationUs(playerId: PlayerId) = control.getBackBufferDurationUs(playerId)
             override fun retainBackBufferFromKeyframe(playerId: PlayerId) = control.retainBackBufferFromKeyframe(playerId)
-            override fun shouldContinueLoading(parameters: LoadControl.Parameters) = control.shouldContinueLoading(parameters)
+            override fun shouldContinueLoading(parameters: LoadControl.Parameters) =
+                withinQueueBudget(parameters.playbackPositionUs, parameters.bufferedDurationUs, parameters.playbackSpeed) &&
+                    control.shouldContinueLoading(parameters)
             override fun shouldStartPlayback(parameters: LoadControl.Parameters) = control.shouldStartPlayback(parameters)
             override fun shouldContinuePreloading(
                 playerId: PlayerId,
                 timeline: Timeline,
                 mediaPeriodId: MediaSource.MediaPeriodId,
                 bufferedDurationUs: Long,
-            ): Boolean = control.getAllocator(playerId).totalBytesAllocated < TARGET_BYTES &&
+            ): Boolean = bufferedDurationUs < NEXT_DURATION_US &&
+                control.getAllocator(playerId).totalBytesAllocated < TARGET_BYTES &&
                 control.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
         }
     }

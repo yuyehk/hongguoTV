@@ -16,15 +16,12 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class VideoStartupCacheTest {
-    @Test
-    fun boundedReadsCrossCacheAndHttpRangesAndCanReopenAtASeekPosition() {
-        val file = ByteArray(1024 * 1024) { (it % 251).toByte() }
+    private fun rangeFixture(file: ByteArray, ranges: MutableList<String>): RemoteVideo {
         java.nio.ByteBuffer.wrap(file)
             .putInt(8)
             .put("ftyp".toByteArray())
             .putInt(8)
             .put("moov".toByteArray())
-        val ranges = mutableListOf<String>()
         val http =
             OkHttpClient.Builder()
                 .addInterceptor { chain ->
@@ -42,8 +39,40 @@ class VideoStartupCacheTest {
                         .build()
                 }
                 .build()
-        val video =
-            RemoteVideo(http, StreamInfo("https://example.test/video", null, "测试")).prepare()
+        return RemoteVideo(http, StreamInfo("https://example.test/video", null, "测试")).prepare()
+    }
+
+    @Test
+    fun expiredPausedResponseContinuesAtFirstUnreadByte() {
+        val file = ByteArray(1024 * 1024) { (it % 251).toByte() }
+        val ranges = mutableListOf<String>()
+        val video = rangeFixture(file, ranges)
+        val source = VideoDataSource(video, rangeTimeoutMs = 20_000)
+        try {
+            val start = 256 * 1024
+            val bytes = ByteArray(96)
+            source.open(DataSpec.Builder().setUri("https://example.test/video")
+                .setPosition(start.toLong()).setLength(bytes.size.toLong()).build())
+            assertEquals(32, source.read(bytes, 0, 32))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(10))
+            assertEquals(32, source.read(bytes, 32, 32))
+            assertEquals(2, ranges.size)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11))
+            assertEquals(32, source.read(bytes, 64, 32))
+            assertEquals(-1, source.read(bytes, 0, 32))
+            assertEquals(listOf("bytes=0-262143", "bytes=262144-262239", "bytes=262208-262239"), ranges)
+            assertArrayEquals(file.copyOfRange(start, start + bytes.size), bytes)
+        } finally {
+            source.close()
+            video.close()
+        }
+    }
+
+    @Test
+    fun boundedReadsCrossCacheAndHttpRangesAndCanReopenAtASeekPosition() {
+        val file = ByteArray(1024 * 1024) { (it % 251).toByte() }
+        val ranges = mutableListOf<String>()
+        val video = rangeFixture(file, ranges)
         val source = VideoDataSource(video)
         try {
             val start = 256 * 1024 - 8

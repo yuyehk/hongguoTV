@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.CancellationException
 import okhttp3.OkHttpClient
 
+internal class FullHdUnavailable : Exception("本集暂无可用的 1080P 线路")
+
 internal class OpenedStream(
     val video: RemoteVideo,
     val rendition: Rendition?,
@@ -72,6 +74,8 @@ internal fun openStream(
     supportsRendition: (Rendition) -> Boolean,
     initialBytes: Int = 256 * 1024,
     allowIdentityRecovery: Boolean = true,
+    requireFullHd: Boolean = false,
+    hardwarePreference: ((Rendition) -> Boolean)? = null,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
     val ladder = repository.streamLadder(id, allowIdentityRecovery, preferredQuality = maxQuality)
@@ -80,7 +84,13 @@ internal fun openStream(
         // Metadata orders candidates, but the MP4 track is authoritative. An API's "1080P"
         // row can contain a playable 720P track, and a "720P" row can exceed the chosen limit.
         val preferred = candidates.playbackOrder(maxQuality, supportsRendition)
-        for (rendition in preferred + candidates.renditions) {
+        val ordered = if (requireFullHd && hardwarePreference != null && preferred.size > 1) {
+            val (accelerated, others) = preferred.partition {
+                it.quality == 1080 && supportsRendition(it) && hardwarePreference(it)
+            }
+            accelerated + others
+        } else preferred
+        for (rendition in ordered + candidates.renditions) {
             RequestScope.ensureActive()
             if (!attempted.add(rendition.url)) continue
             val video = RemoteVideo(http, rendition.toStreamInfo())
@@ -89,7 +99,8 @@ internal fun openStream(
                 RequestScope.ensureActive()
                 val track = video.trackInfo()
                 val codedQuality = track?.let { minOf(it.width, it.height).takeIf { size -> size > 0 } }
-                if ((codedQuality == null || codedQuality <= maxQuality) && supportsTrack(track))
+                val matches = if (requireFullHd) codedQuality == 1080 else codedQuality == null || codedQuality <= maxQuality
+                if (matches && supportsTrack(track))
                     return OpenedStream(video, rendition, tiers, track)
                 Log.i("HongguoTV", "Skipped ${rendition.quality}P ${rendition.codec}: coded ${track?.width}x${track?.height} outside playback limits")
                 video.close()
@@ -101,6 +112,13 @@ internal fun openStream(
         return null
     }
     val tiers = ladder.renditions + ladder.qualityUpgrades
+    if (requireFullHd) {
+        require(maxQuality == 1080)
+        // Full HD is the requested stream. Use the regular
+        // transport timeout and verify the MP4 dimensions before it can enter the queue.
+        val fullHd = tiers.filter { it.quality == 1080 || it.quality <= 0 }
+        return prepare(StreamLadder(fullHd), tiers) ?: throw FullHdUnavailable()
+    }
     // Probe Full HD with the same short deadline even when the first response contains it.
     val upgrades = if (allowIdentityRecovery && maxQuality >= 1080)
         tiers.filter { it.quality == maxQuality } else ladder.qualityUpgrades

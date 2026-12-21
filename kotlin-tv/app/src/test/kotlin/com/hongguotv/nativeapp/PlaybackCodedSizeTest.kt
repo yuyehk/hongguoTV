@@ -111,6 +111,59 @@ class PlaybackCodedSizeTest {
         } finally { opened.video.close() }
         assertEquals(1, paths.count { it == "/upgrade" })
     }
+    @Test fun equivalentFullHdSourcesPreferHardwareWithoutTrustingInaccurateDimensions() {
+        val rows = model(Triple("software", 1920, 1080), Triple("hardware", 1920, 1080),
+            Triple("light", 1280, 720)).replaceFirst("h265", "h264")
+        for (actualHeight in listOf(1080, 720)) {
+            val paths = mutableListOf<String>()
+            val http = http(rows, rows, mapOf("/software" to (1920 to 1080),
+                "/hardware" to (1920 to actualHeight)), paths)
+            val opened = checkNotNull(openStream(http, ContentRepository(http), "101", 1080, { true },
+                requireFullHd = true, hardwarePreference = { it.url.endsWith("/hardware") }) { true })
+            try { assertEquals(1080, opened.track?.height) } finally { opened.video.close() }
+            val expected = if (actualHeight == 1080) listOf("/hardware") else listOf("/hardware", "/software")
+            assertEquals(expected, paths.filter { it in setOf("/hardware", "/software", "/light") })
+        }
+    }
+
+    @Test fun fixedFullHdSurvivesSlowPreparationAndIsReusedByPrefetch() {
+        val paths = mutableListOf<String>()
+        val tiers = model(Triple("light", 720, 1280), Triple("full", 1080, 1920))
+        val http = http(tiers, tiers, mapOf("/full" to (1080 to 1920)), paths,
+            onMedia = { if (it == "/full" && paths.count { p -> p == it } == 1) Thread.sleep(1600) })
+        val repository = ContentRepository(http)
+        for (foreground in listOf(true, false)) {
+            val opened = checkNotNull(openStream(http, repository, "101", 1080, { true },
+                allowIdentityRecovery = foreground, requireFullHd = true) { true })
+            try { assertEquals(1080, opened.track?.width) } finally { opened.video.close() }
+        }
+        assertFalse(paths.contains("/light"))
+        assertEquals(2, paths.count { it == "/full" })
+    }
+
+    @Test fun fixedFullHdRejectsMissingOrMislabeledTrack() {
+        for (advertised in listOf(true, false)) {
+            val paths = mutableListOf<String>()
+            val fullHd = Triple("full", 1080, 1920)
+            val hd = Triple("light", 720, 1280)
+            val http = http(model(hd), if (advertised) model(fullHd, hd) else model(hd),
+                mapOf("/full" to (720 to 1280)), paths)
+            assertThrows(FullHdUnavailable::class.java) {
+                openStream(http, ContentRepository(http), "101", 1080, { true }, requireFullHd = true) { true }
+            }
+            assertFalse(paths.contains("/light"))
+        }
+    }
+
+    @Test fun fixedFullHdDoesNotSwitchTo720AfterTransportError() {
+        val paths = mutableListOf<String>()
+        val http = http(model(Triple("primary", 720, 1280)), model(Triple("upgrade", 1080, 1920)),
+            mapOf("/primary" to (720 to 1280)), paths, failedMedia = setOf("/upgrade"))
+        assertThrows(IOException::class.java) {
+            openStream(http, ContentRepository(http), "101", 1080, { true }, requireFullHd = true) { true }
+        }
+        assertFalse(paths.contains("/primary"))
+    }
     @Test fun failedOptionalFullHdProbeDoesNotDiscardWorking720p() {
         val paths = mutableListOf<String>()
         val http = http(model(Triple("primary", 720, 1280)), model(Triple("upgrade", 1080, 1920)),

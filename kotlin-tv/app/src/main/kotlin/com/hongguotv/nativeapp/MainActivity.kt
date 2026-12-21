@@ -46,7 +46,12 @@ class MainActivity : Activity() {
     // 榜单专用并行加载通道：最多四榜各自在途、互不取消，与全局单飞 work() 隔离。
     private val rankWorker = Executors.newFixedThreadPool(3)
     private val networkCleanup = Executors.newSingleThreadExecutor()
-    private val prefetchWorker = Executors.newSingleThreadExecutor()
+    private val prefetchWorker = Executors.newSingleThreadExecutor { work ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            work.run()
+        }, "hongguotv-next-episode")
+    }
     private var prefetchHttp: okhttp3.OkHttpClient? = null
     private var playbackHttp: okhttp3.OkHttpClient? = null
     private val preparedNext =
@@ -286,6 +291,12 @@ class MainActivity : Activity() {
     private var currentTiers: List<Rendition> = emptyList()
     private var autoDowngrades = 0
     private val stallGuard = PlaybackStallGuard()
+    private val health = PlaybackHealth()
+    private var freezeRetried = false
+    private var deferPrefetchUntil = 0L
+
+    private fun fullHdLocked() = library.maxQuality == 1080
+    private fun episodeKey(id: String) = "$id:${library.maxQuality}"
     private data class PlayerBackPress(val downTime: Long, val deviceId: Int, val source: Int)
     private var playerBackPress: PlayerBackPress? = null
     private val tick =
@@ -2737,7 +2748,7 @@ class MainActivity : Activity() {
         if(playQueuedEpisode(selectedIndex,position,autoplay,recovering)) return
         featureTools.setCurrentSeries(data.series)
         featureTools.playbackStarted(data.series.id)
-        val selectedKey="${data.episodes[selectedIndex]}:${library.maxQuality}"
+        val selectedKey=episodeKey(data.episodes[selectedIndex])
         val queuedClaim=queuedNext?.takeIf { position==0L && !recovering && it.key==selectedKey &&
             playbackStarted-it.preparedAt in 0..120_000 }?.also { queuedNext=null }
         val prefetched=queuedClaim?.remote ?: if(position==0L && !recovering) preparedNext.take(selectedKey) else null
@@ -2755,6 +2766,9 @@ class MainActivity : Activity() {
         artwork.cancelPage(clearMemory=true)
         var firstReady=true; var firstFrame=true
         stallGuard.beginEpisode(resetRetry = !recovering && !autoDowngrade)
+        health.reset()
+        if (!recovering && !autoDowngrade) freezeRetried = false
+        deferPrefetchUntil = 0
         playerBackPress = null
         var currentId=data.episodes[selectedIndex]; var itemStarted=playbackStarted; var itemDuration=0L
         if(!recovering) recovery.reset()
@@ -2798,9 +2812,14 @@ class MainActivity : Activity() {
         updateBufferingIndicator()
         syncMediaSession()
         val requestedId=data.episodes[episodeIndex]; val maxQuality=library.maxQuality; val ticket=generation
+        val fixed = fullHdLocked()
+        val hardware = DecoderPolicy.episodeHardwarePreference(this)
         pendingPrepared=prefetched?.let { it to claimedHttp }
         android.util.Log.i("HongguoTV","Episode resolve episode=${episodeIndex+1} prepared=${prefetched!=null} retainedFrame=$reuse")
-        work({ queuedClaim?.opened ?: prefetched?.let { OpenedStream(it,null,emptyList(),it.trackInfo()) } ?: openStream(repository.http,repository,requestedId,maxQuality,CodecCapabilities::supports) { it==null || CodecCapabilities.supports(it) } ?: throw IncompatibleEpisodeException("没有电视可播放的编码或清晰度") }, { opened ->
+        work({ queuedClaim?.opened ?: prefetched?.let { OpenedStream(it,null,emptyList(),it.trackInfo()) }
+            ?: openStream(repository.http,repository,requestedId,maxQuality,CodecCapabilities::supports,
+                requireFullHd=fixed,hardwarePreference=hardware) { it==null || CodecCapabilities.supports(it) }
+            ?: throw IncompatibleEpisodeException("没有电视可播放的编码或清晰度") }, { opened ->
             val remote=opened.video
             val previousVideo=video; val previousHttp=playbackHttp
             if(pendingPrepared?.first===remote) pendingPrepared=null
@@ -2826,6 +2845,8 @@ class MainActivity : Activity() {
                     if(!active()) return
                     if (state == Player.STATE_BUFFERING) {
                         val position = p.currentPosition
+                        if (!firstReady) android.util.Log.i("HongguoTV",
+                            "Rebuffer posMs=$position currentMs=${p.bufferedPosition-position} totalMs=${p.totalBufferedDuration} quality=$attemptedQuality")
                         if (TvPlaybackBuffer.shouldYieldNext(p.duration - position,
                                 p.bufferedPosition - position, p.playbackParameters.speed)) cancelPrefetch()
                     }
@@ -2864,6 +2885,7 @@ class MainActivity : Activity() {
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean,reason: Int) {
                     if(!active()) return
                     if(!playWhenReady) {
+                        health.reset()
                         stallGuard.suspendObservation()
                         cancelPrefetch(resetBudget=true,keepQueued=episodePanel!=null)
                     }
@@ -2872,6 +2894,7 @@ class MainActivity : Activity() {
                 override fun onPlaybackSuppressionReasonChanged(reason: Int) {
                     if(!active()) return
                     if(reason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                        health.reset()
                         stallGuard.suspendObservation()
                         cancelPrefetch(resetBudget=true)
                     }
@@ -2879,6 +2902,7 @@ class MainActivity : Activity() {
                 }
                 override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,newPosition: Player.PositionInfo,reason: Int) {
                     if(!sessionActive()) return
+                    health.reset()
                     val queued=queuedNext
                     if(queued!=null && newPosition.mediaItem?.mediaId==data.episodes[queued.index] &&
                         newPosition.mediaItem?.mediaId!=currentId) {
@@ -2904,6 +2928,8 @@ class MainActivity : Activity() {
                         itemStarted=android.os.SystemClock.elapsedRealtime(); readySince=itemStarted
                         firstFrame=true; firstReady=p.playbackState!=Player.STATE_READY
                         stallGuard.beginEpisode()
+                        freezeRetried = false
+                        deferPrefetchUntil = 0
                         playbackReady=!firstReady; startPosition=0
                         quality=queued.opened?.let { playedQualityLabel(it,library.maxQuality) } ?: queued.remote.info.quality
                         currentTrack=queued.opened?.track ?: queued.remote.trackInfo()
@@ -2931,8 +2957,10 @@ class MainActivity : Activity() {
                 override fun onPlayerError(error: PlaybackException) { if(active()) playerFailure(error) }
             }
             playerListener=listener; p.addListener(listener)
-            val source=mediaSource(remote,requestedId)
-            p.setMediaSource(source); p.seekTo(position.coerceAtLeast(0)); p.prepare(); p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
+            val source=mediaSource(remote,requestedId,playbackHttp ?: repository.http)
+            p.setMediaSource(source, position.coerceAtLeast(0))
+            p.prepare()
+            p.playWhenReady=foreground && requestedAutoplay && !pausedForLifecycle && episodePanel==null
             if(previousVideo!==remote) previousVideo?.close()
             if(previousHttp!==claimedHttp) closeTransport(previousHttp)
         }, { problem -> discardPendingPrepared(); playerFailure(problem) })
@@ -2940,7 +2968,7 @@ class MainActivity : Activity() {
     private fun playQueuedEpisode(index: Int,position: Long,autoplay: Boolean,recovering: Boolean): Boolean {
         val data=detail ?: return false; val p=player ?: return false; val queued=queuedNext ?: return false
         if(!foreground || screen!="player" || playError || recovering || position!=0L || index!=episodeIndex+1 ||
-            queued.index!=index || queued.key!="${data.episodes[index]}:${library.maxQuality}" ||
+            queued.index!=index || queued.key!=episodeKey(data.episodes[index]) ||
             android.os.SystemClock.elapsedRealtime()-queued.preparedAt !in 0..120_000 ||
             p.currentMediaItem?.mediaId!=data.episodes[episodeIndex]) return false
         val nextIndex=(p.currentMediaItemIndex+1 until p.mediaItemCount).firstOrNull {
@@ -2983,8 +3011,8 @@ class MainActivity : Activity() {
             p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
             (p.playbackState == Player.STATE_BUFFERING || stallGuard.waitingForFirstFrame))
     }
-    private fun mediaSource(remote: RemoteVideo,id: String) = ProgressiveMediaSource.Factory {
-        VideoDataSource(remote) {
+    private fun mediaSource(remote: RemoteVideo,id: String,http: okhttp3.OkHttpClient) = ProgressiveMediaSource.Factory {
+        VideoDataSource(remote, http.callTimeoutMillis) {
             main.post {
                 if(queuedNext?.remote===remote && player?.currentMediaItem?.mediaId!=id) {
                     android.util.Log.i("HongguoTV","Discarding failed queued media; current episode continues")
@@ -2992,7 +3020,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-    }.createMediaSource(MediaItem.Builder().setMediaId(id).setUri("hongguotv://episode/$id").setMimeType(MimeTypes.VIDEO_MP4).build())
+    }.setContinueLoadingCheckIntervalBytes(TvPlaybackBuffer.LOAD_CHECK_BYTES)
+        .createMediaSource(MediaItem.Builder().setMediaId(id).setUri("hongguotv://episode/$id").setMimeType(MimeTypes.VIDEO_MP4).build())
     private fun discardQueuedEpisode() {
         val queued=queuedNext ?: return
         val p=player
@@ -3027,7 +3056,7 @@ class MainActivity : Activity() {
         }
         if(!foreground || !p.isPlaying || playError || episodeIndex>=data.episodes.lastIndex) return
         if(p.duration<=0 || p.currentPosition>=p.duration) return
-        val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key="$id:$quality"
+        val id=data.episodes[episodeIndex+1]; val quality=library.maxQuality; val key=episodeKey(id)
         val position = p.currentPosition
         val buffered = p.bufferedPosition - position
         val speed = p.playbackParameters.speed
@@ -3036,25 +3065,40 @@ class MainActivity : Activity() {
             return
         }
         if(preparedNext.isFresh(key) || prefetchJob?.isDone==false) return
+        val fixed = fullHdLocked()
         if(readySince==0L || now-readySince<3000 ||
-            !TvPlaybackBuffer.canWarmNext(p.duration - position, buffered, speed)) return
-        if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<15_000) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
+            !TvPlaybackBuffer.canWarmNext(p.duration - position, buffered, speed, fixed, now < deferPrefetchUntil)) return
+        val retryInterval = if (fixed && remaining <= 22_000) 5_000 else 15_000
+        if(prefetchAttempts>=3 || (prefetchAttempts>0 && now-prefetchAttemptAt<retryInterval) || connectivity.isActiveNetworkMetered || !networkAvailable()) return
         cancelPrefetch(); prefetchedFor=key; prefetchAttemptAt=now; prefetchAttempts++
         val ticket=preparedNext.begin(key); val pageTicket=generation; val fromEpisode=episodeIndex
+        android.util.Log.i("HongguoTV", "Next episode prepare episode=${fromEpisode+2} attempt=$prefetchAttempts remainingMs=$remaining currentMs=$buffered")
         // Reuse the anonymous model session; media warming keeps its own transport and cancellation.
         val http=repository.http.newBuilder().dispatcher(okhttp3.Dispatcher()).connectionPool(okhttp3.ConnectionPool())
             .connectTimeout(8,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(20,java.util.concurrent.TimeUnit.SECONDS).build()
         val source=repository; prefetchHttp=http
+        val hardware = DecoderPolicy.episodeHardwarePreference(this)
         val scope=RequestScope(); prefetchScope=scope
         prefetchJob=prefetchWorker.submit {
             var remote: RemoteVideo?=null
             try {
-                val opened=scope.run { openStream(http,source,id,quality,CodecCapabilities::supports,allowIdentityRecovery=false) { it==null || CodecCapabilities.supports(it) } ?: throw java.io.IOException("没有可预载的资源") }
-                val prepared=scope.run { opened.video.also { remote=it; it.warm() } }
+                val opened=scope.run { openStream(http,source,id,quality,CodecCapabilities::supports,
+                    allowIdentityRecovery=false,requireFullHd=fixed,hardwarePreference=hardware) { it==null || CodecCapabilities.supports(it) }
+                    ?: throw java.io.IOException("没有可预载的资源") }
+                // openStream already prepared the MP4 header and initial 256 KiB. For fixed
+                // Full HD, let Media3 fill the queued item under the shared load control
+                // instead of fetching another 768 KiB in a separate burst before enqueue.
+                val prepared = opened.video
+                remote = prepared
+                if (!fixed) scope.run { prepared.warm() }
                 if(preparedNext.complete(ticket,key,prepared)) main.post {
+                    val bufferedStall = player === p && p.playbackState == Player.STATE_BUFFERING && p.playWhenReady &&
+                        p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                        !TvPlaybackBuffer.shouldYieldNext(p.duration-p.currentPosition,
+                            p.bufferedPosition-p.currentPosition, p.playbackParameters.speed)
                     if(!foreground || generation!=pageTicket || player!==p || episodeIndex!=fromEpisode ||
-                        library.maxQuality!=quality || !library.autoNext || !requestedAutoplay || !p.isPlaying ||
+                        episodeKey(id)!=key || !library.autoNext || !requestedAutoplay || (!p.isPlaying && !bufferedStall) ||
                         episodePanel!=null || sleepStopped ||
                         !sleepTimer.canContinueAfter(((p.duration-p.currentPosition).coerceAtLeast(0)/p.playbackParameters.speed).toLong())) {
                         if(prefetchHttp===http) cancelPrefetch()
@@ -3063,12 +3107,20 @@ class MainActivity : Activity() {
                     val next=preparedNext.take(key) ?: return@post
                     queuedNext=QueuedEpisode(fromEpisode+1,key,next,http,android.os.SystemClock.elapsedRealtime(),opened)
                     prefetchHttp=null; prefetchScope=null
-                    p.addMediaSource(mediaSource(next,id))
+                    p.addMediaSource(mediaSource(next,id,http))
                     android.util.Log.i("HongguoTV","Next episode queued episode=${fromEpisode+2} remainingMs=${p.duration-p.currentPosition} items=${p.mediaItemCount}")
                 }
-            } catch(_: Exception) {
+            } catch(error: Exception) {
                 remote?.close()
-                main.post { if(prefetchHttp===http) { closeTransport(http); prefetchHttp=null } }
+                main.post {
+                    if(prefetchHttp===http) {
+                        // Do not include URLs, request headers or exception messages.
+                        android.util.Log.w("HongguoTV", "Next episode unavailable type=${error.javaClass.simpleName}")
+                        closeTransport(http)
+                        prefetchHttp=null
+                        prefetchScope=null
+                    }
+                }
             }
         }
     }
@@ -3091,6 +3143,25 @@ class MainActivity : Activity() {
             (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
         val counters = p.videoDecoderCounters
         counters?.ensureUpdated()
+        if (!eligible || stallGuard.waitingForFirstFrame || counters == null || panel) {
+            health.reset()
+        } else {
+            val position = p.currentPosition
+            val ahead = p.bufferedPosition - position
+            val action = health.observe(now, position, ahead, p.playbackParameters.speed,
+                counters.renderedOutputBufferCount, counters.droppedBufferCount)
+            if (action != PlaybackHealth.Action.NONE) {
+                android.util.Log.w("HongguoTV", "Playback $action posMs=$position currentMs=$ahead quality=$attemptedQuality dropped=${counters.droppedBufferCount}")
+                deferPrefetchUntil = now + 10_000
+                // A moving stream keeps its current decoder and queue. Only a stopped clock
+                // AND stopped video output justify reopening at the saved position.
+                if (action == PlaybackHealth.Action.FROZEN && !freezeRetried) {
+                    freezeRetried = true
+                    playEpisode(episodeIndex, position, requestedAutoplay, recovering = true)
+                    return true
+                }
+            }
+        }
         when (stallGuard.observe(now, p.currentPosition, p.bufferedPosition,
             state == Player.STATE_BUFFERING, eligible, counters, counters?.renderedOutputBufferCount ?: 0)) {
             PlaybackStallGuard.Action.FRAME_CONFIRMED -> {
@@ -3149,6 +3220,28 @@ class MainActivity : Activity() {
     private fun playbackDriftListener(p: ExoPlayer): AnalyticsListener {
         val guard = PlaybackSyncGuard()
         return object : AnalyticsListener {
+            private var lastAudioReport = -10_000L
+            private var underruns = 0
+
+            override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime,
+                decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
+                if (player === p) android.util.Log.i("HongguoTV", "Video decoder=$decoderName initMs=$initializationDurationMs")
+            }
+
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                if (player !== p || !p.playWhenReady) return
+                health.audioUnderrun()
+                if (fullHdLocked()) deferPrefetchUntil = maxOf(deferPrefetchUntil, eventTime.realtimeMs + 5_000)
+                underruns++
+                if (eventTime.realtimeMs - lastAudioReport < 10_000) return
+                lastAudioReport = eventTime.realtimeMs
+                val position = p.currentPosition
+                android.util.Log.w("HongguoTV", "Audio underruns=$underruns episode=${episodeIndex+1} posMs=$position " +
+                    "currentMs=${p.bufferedPosition-position} totalMs=${p.totalBufferedDuration} " +
+                    "audioCapacityMs=$bufferSizeMs feedGapMs=$elapsedSinceLastFeedMs quality=$attemptedQuality")
+            }
+
             override fun onVideoFrameProcessingOffset(
                 eventTime: AnalyticsListener.EventTime,
                 totalProcessingOffsetUs: Long,
@@ -3227,7 +3320,7 @@ class MainActivity : Activity() {
                 problem.errorCode in 2000..2999 ||
                     problem.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
             else problem is java.io.IOException
-        playbackText.text = if (decoding) {
+        playbackText.text = if (problem is FullHdUnavailable) problem.message else if (decoding) {
             if (incompatibleSkips.count >= 5) "已连续跳过5集，自动跳过已停止；可手动选择其他集。"
             else "电视不支持当前视频编码，可尝试更低清晰度或跳过这集。"
         } else "播放失败，可重试或切换清晰度。"
