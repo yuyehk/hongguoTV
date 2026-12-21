@@ -11,6 +11,10 @@ class EpisodeDirectoryUnavailableException :
 /** Ordered, complete episode IDs; never replace saved identities with website preview IDs. */
 internal object EpisodeDirectory {
     private val numericId = Regex("[0-9]{1,30}")
+    private val publishedCount = Regex("(?:全|共|更新至)\\s*(\\d+)\\s*集")
+
+    fun badgeCount(badge: String): Int =
+        publishedCount.find(badge)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     fun expectedCount(detail: JSONObject): Int = maxOf(
         0,

@@ -50,6 +50,7 @@ internal fun cleanUrl(s: String) =
         .replace("&amp;", "&")
 
 internal class MissingRouterDataException : IOException("页面没有内容数据")
+private class EmptyContentResponseException : IOException("内容接口返回空响应，请稍后重试")
 
 data class Series(
     val id: String,
@@ -182,6 +183,15 @@ class ContentRepository(
             .build()
     }
     private val site = "https://hongguoduanju.com"
+    // Page metadata must not spend the whole loading budget before the directory can run.
+    private val catalogHttp by lazy {
+        http.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+    private val homeCursors = mutableMapOf<ContentType, MutableMap<Int, DiscoveryCursor>>()
     private val suggestionWebId = UUID.randomUUID().toString()
     private data class SearchCursor(
         val searchId: String,
@@ -229,7 +239,7 @@ class ContentRepository(
                 }
                 val bytes = out.toByteArray()
                 if (bytes.size > 16 * 1024 * 1024) throw IOException("内容响应过大")
-                if(bytes.isEmpty()) throw IOException("内容接口返回空响应，请稍后重试")
+                if (bytes.isEmpty()) throw EmptyContentResponseException()
                 String(bytes, Charsets.UTF_8)
             }
         try {
@@ -253,7 +263,26 @@ class ContentRepository(
         }
     }
 
-    private fun router(url: String) = extractRouter(text(url)).getJSONObject("loaderData")
+    private fun router(url: String, client: OkHttpClient = http) =
+        extractRouter(text(url, client = client)).optJSONObject("loaderData") ?: throw MissingRouterDataException()
+
+    private fun checkCatalogCancellation(problem: IOException) {
+        RequestScope.ensureActive()
+        // OkHttp reports its whole-call deadline as InterruptedIOException("timeout").
+        if (problem !is java.io.InterruptedIOException || problem.message != "timeout")
+            rethrowCancellation(problem)
+    }
+
+    private fun canRecoverCatalog(problem: IOException): Boolean {
+        checkCatalogCancellation(problem)
+        return when (problem) {
+            is ContentHttpException -> problem.statusCode in setOf(408, 444, 500, 502, 503, 504)
+            is EmptyContentResponseException, is MissingRouterDataException,
+            is java.io.InterruptedIOException, is java.net.SocketException,
+            is java.io.EOFException, is java.net.UnknownHostException -> true
+            else -> false
+        }
+    }
 
     private fun card(item: JSONObject): Series {
         val o = item.optJSONObject("video_data") ?: item
@@ -316,24 +345,64 @@ class ContentRepository(
 
     fun home(page: Int = 1, type: ContentType = ContentType.SHORT): CatalogPage {
         require(page in 1..100)
-        if (type == ContentType.COMIC) return comicRanking(page)
-        val data = router("$site/category?tab=1&sort_type=1" + if (page > 1) "&page=$page" else "")
+        val cursor = synchronized(homeCursors) { homeCursors[type]?.get(page) }
+        if (cursor != null) return discoveryHome(type, cursor)
+        val result = try {
+            webHome(page, type)
+        } catch (problem: IOException) {
+            if (page != 1 || !canRecoverCatalog(problem)) throw problem
+            return discoveryHome(type, null)
+        }
+        if (page == 1) {
+            RequestScope.ensureActive()
+            if (result.items.isEmpty()) return discoveryHome(type, null)
+            synchronized(homeCursors) { homeCursors.remove(type) }
+        }
+        return result
+    }
+
+    private fun webHome(page: Int, type: ContentType): CatalogPage {
+        if (type == ContentType.COMIC)
+            return ComicRank.parse(text("$site/rank/hot-comic-drama?page=$page", client = catalogHttp), page)
+        val data = router("$site/category?tab=1&sort_type=1" + if (page > 1) "&page=$page" else "", catalogHttp)
         val section =
             data.optJSONObject("category_page")
                 ?: data.optJSONObject("category_$")
-                ?: throw IOException("首页数据结构已变化")
+                ?: throw MissingRouterDataException()
         val rows =
             section.optJSONArray("recommendList")
                 ?: section.optJSONObject("categoryData")?.optJSONArray("recommendList")
-                ?: throw IOException("首页数据暂不可用")
+                ?: throw MissingRouterDataException()
         val items = valid(rows.objects().map(::card))
         val lastPage = section.optJSONObject("pagination")?.optInt("totalPages", 100) ?: 100
         return CatalogPage(items, items.isNotEmpty() && page < minOf(lastPage, 100))
     }
 
+    private fun discoveryHome(type: ContentType, cursor: DiscoveryCursor?): CatalogPage {
+        RequestScope.ensureActive()
+        val genre = if (type == ContentType.COMIC) "comic_series" else "short_play"
+        val result = fetchDiscovery(DiscoverySelection(mapOf("genre" to genre)), cursor, forHome = true)
+        RequestScope.ensureActive()
+        if (result.items.isEmpty()) throw IOException("分类暂无可用剧集")
+        synchronized(homeCursors) {
+            val pages = homeCursors.getOrPut(type) { mutableMapOf() }
+            if (cursor == null) pages.clear()
+            else if (pages[cursor.page] != cursor) throw IOException("首页已刷新，请重新选择")
+            pages.keys.removeAll { it > (cursor?.page ?: 1) }
+            result.next?.let { pages[it.page] = it }
+        }
+        return CatalogPage(result.items, result.next != null)
+    }
+
     fun filteredDiscovery(
         selection: DiscoverySelection,
         cursor: DiscoveryCursor? = null,
+    ): FilteredDiscoveryPage = fetchDiscovery(selection, cursor, forHome = false)
+
+    private fun fetchDiscovery(
+        selection: DiscoverySelection,
+        cursor: DiscoveryCursor?,
+        forHome: Boolean,
     ): FilteredDiscoveryPage {
         val values = VendorConstants.device.toMutableMap()
         for (key in
@@ -351,7 +420,7 @@ class ContentRepository(
                 selection.request(cursor).toString().toByteArray(Charsets.UTF_8),
             )
         return FilteredDiscoveryParser.parse(
-            text(signed.url, signed, retryTransient = true),
+            text(signed.url, signed, retryTransient = !forHome, client = if (forHome) catalogHttp else http),
             cursor,
         )
     }
@@ -713,30 +782,37 @@ class ContentRepository(
     }
 
     /** A catalog/history selection already identifies the series; the directory API is independent. */
-    fun detail(series: Series): Detail = try {
-        detail(series.id)
-    } catch (problem: MissingRouterDataException) {
-        RequestScope.ensureActive()
-        if (series.title.isBlank()) throw problem
-        val expected = Regex("(?:全|更新至)\\s*(\\d+)\\s*集")
-            .find(series.badge)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val episodes = directoryEpisodes(series.id, expected)
-        RequestScope.ensureActive()
-        Detail(series, episodes)
-    }
+    fun detail(series: Series): Detail = loadDetail(series.id, series.takeIf { it.title.isNotBlank() })
 
-    fun detail(id: String): Detail {
+    fun detail(id: String): Detail = loadDetail(id, null)
+
+    private fun loadDetail(id: String, selected: Series?): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
-        val o =
-            router("$site/detail?series_id=$id")
+        // Only a failed metadata read may start recovery. Directory failures must not
+        // enter this catch and repeat the same two requests.
+        val metadata = try {
+            router("$site/detail?series_id=$id", if (selected != null) catalogHttp else http)
                 .optJSONObject("detail_page")
-                ?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
-        // The website may expose only three obfuscated preview IDs; keep its metadata,
-        // but recover the complete ordered numeric directory before playback or resume.
-        val episodes = EpisodeDirectory.fromWeb(o)
-            ?: directoryEpisodes(id, EpisodeDirectory.expectedCount(o))
+                ?.optJSONObject("seriesDetail") ?: throw MissingRouterDataException()
+        } catch (problem: IOException) {
+            if (selected == null || !canRecoverCatalog(problem)) throw problem
+            null
+        }
         RequestScope.ensureActive()
-        return Detail(card(o).copy(id = id), episodes)
+        val matching = metadata?.takeIf {
+            val key = (it.optJSONObject("video_data") ?: it).str("series_id")
+            key.isBlank() || key == id
+        }
+        val series = matching?.let { card(it).copy(id = id) }?.takeIf { it.title.isNotBlank() }
+            ?: selected ?: throw IOException("剧集详情暂不可用")
+        val expected = maxOf(
+            matching?.let(EpisodeDirectory::expectedCount) ?: 0,
+            selected?.let { EpisodeDirectory.badgeCount(it.badge) } ?: 0,
+        )
+        val episodes = matching?.let(EpisodeDirectory::fromWeb)?.takeIf { it.size >= expected }
+            ?: directoryEpisodes(id, expected)
+        RequestScope.ensureActive()
+        return Detail(series, episodes)
     }
 
     private fun directoryEpisodes(id: String, expectedCount: Int): List<String> {
@@ -766,8 +842,7 @@ class ContentRepository(
                 RequestScope.ensureActive()
                 return EpisodeDirectory.parse(body, expectedCount)
             } catch (problem: IOException) {
-                RequestScope.ensureActive()
-                rethrowCancellation(problem)
+                checkCatalogCancellation(problem)
                 failures += problem
             }
         }

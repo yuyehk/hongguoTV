@@ -127,7 +127,9 @@ jobs:
           cd release-output
           sha256sum "$APK_NAME" "hongguotv-$VERSION_NAME-source.zip" build-verification.json > SHA256SUMS
           printf '%s\n' "Android 14 定制版 $VERSION_NAME" '' > NOTES.md
-          if [[ "$VERSION_NAME" == '0.11.25-android14-transitions' ]]; then
+          if [[ "$VERSION_NAME" == '0.11.26-android14-transitions' ]]; then
+            printf '%s\n' '修复首页和详情页部分超时、空响应导致的剧集列表加载失败。首页可从同类目录继续翻页，分集列表会核对集数和剧目，目录服务器超时时可切换至备用服务器。' '' '保留固定 1080P、换集预加载、账号和观看记录。使用原包名及原证书覆盖升级。' '' '已在电脑上对照正常请求和模拟超时，验证真实目录的集数与翻页。小米 S85 尚未实测。' '' >> NOTES.md
+          elif [[ "$VERSION_NAME" == '0.11.25-android14-transitions' ]]; then
             printf '%s\n' '保持 1080P。播放时优先给音频解码器送数据，连续掉帧或音频供给不足时缩短等待，推迟新的预加载，保留已排队的下一集。' '' '小米手机使用同一份播放器代码，三轮均自然播完第 1 集并自动连播第 2 集。小米 S85 的高负载表现还需实机确认。' '' '使用原包名和原证书覆盖升级。账号和观看记录的存储方式未改动。' '' >> NOTES.md
           elif [[ "$VERSION_NAME" == '0.11.24-android14-transitions' ]]; then
             printf '%s\n' '正片默认固定 1080P。播放和预加载都会核对视频尺寸，没有合适的 1080P 片源时可手动切换清晰度。' '' '优先使用兼容的硬件视频解码器，调整音频供给。下一集在靠近片尾时预加载，音频供给不足时再推迟。保留手动选择解码器和清晰度的功能。' '' '使用原包名和原证书覆盖升级。账号和观看记录的存储方式未改动。' '' >> NOTES.md
