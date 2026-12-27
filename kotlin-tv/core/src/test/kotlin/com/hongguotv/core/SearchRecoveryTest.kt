@@ -57,6 +57,56 @@ class SearchRecoveryTest {
         }
     }
 
+    @Test fun websiteTimeoutSwitchesOnceAndContinuesUsingBothAppCursors() {
+        for (problem in listOf(java.net.SocketTimeoutException("no response"),
+            java.io.InterruptedIOException("timeout"), java.net.UnknownHostException("unavailable"))) {
+            val f = Fixture()
+            f.respond = { request ->
+                if (request.url.host == "hongguoduanju.com") throw problem
+                200 to tab(request, more = true)
+            }
+            assertEquals(setOf("1900", "1100"), f.repo.searchAll("测试").items.map { it.id }.toSet())
+            assertEquals(setOf("1919", "1111"), f.repo.searchAll("测试", 2).items.map { it.id }.toSet())
+            assertEquals(1, f.webRequests.size)
+            assertEquals(1, f.registrations)
+            assertEquals(4, f.appRequests.size)
+        }
+    }
+
+    @Test fun timeoutOnLaterPageRestartsWithoutMixingSources() {
+        val f = Fixture()
+        f.respond = { request ->
+            if (request.url.host == "hongguoduanju.com") {
+                if (request.url.queryParameter("page") == "2") throw java.net.SocketTimeoutException()
+                200 to """{"searchList":[{"series_id":"33","series_title":"测试"}],"hasMore":true}"""
+            } else 200 to tab(request)
+        }
+        assertEquals("33", f.repo.searchAll("测试").items.single().id)
+        assertThrows(SearchSessionExpiredException::class.java) { f.repo.searchAll("测试", 2) }
+        assertEquals(0, f.registrations)
+        assertEquals(2, f.repo.searchAll("测试").items.size)
+        assertEquals(2, f.webRequests.size)
+    }
+
+    @Test fun cancelledSearchAndNonTransientErrorsNeverStartAnotherSource() {
+        for (reason in listOf("cancelled", "interrupted", "denied", "rateLimited")) {
+            val f = Fixture()
+            val scope = RequestScope()
+            f.respond = {
+                when (reason) {
+                    "cancelled" -> { scope.cancel(); throw java.net.SocketTimeoutException() }
+                    "interrupted" -> throw java.io.InterruptedIOException("cancelled")
+                    "denied" -> 401 to "denied"
+                    else -> 429 to "limit"
+                }
+            }
+            assertThrows(IOException::class.java) { scope.run { f.repo.searchAll("测试") } }
+            assertEquals(1, f.webRequests.size)
+            assertEquals(0, f.registrations)
+            assertTrue(f.appRequests.isEmpty())
+        }
+    }
+
     @Test fun blockedWebsiteUsesBothRegisteredAppTabsWithoutRepeatingTheBlockedRequest() {
         val f = Fixture().apply { recover(more = true) }
         val first = f.repo.searchAll("测试")

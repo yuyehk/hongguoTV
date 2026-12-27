@@ -13,7 +13,7 @@ import org.json.JSONObject
 /** Shared anonymous transport for read-only comment lists. Never accepts account credentials. */
 internal class CommentTransport {
     private val http =
-        OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).build()
+        OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).followRedirects(false).buildForApp()
     private val signature = CommentSignature()
 
     fun read(episode: String, payload: JSONObject, source: Int, channel: Int): JSONObject {

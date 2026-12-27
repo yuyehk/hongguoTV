@@ -6,7 +6,11 @@ enum class RankBoard(val label: String, val route: String, val key: String) {
     ALL("综合", "hot-drama", "hongguo"),
     REAL("真人剧", "hot-real-drama", "real"),
     COMIC("漫剧", "hot-comic-drama", "comic"),
-    AI("AI 剧", "hot-ai-drama", "ai");
+    AI("AI 剧", "hot-ai-drama", "ai"),
+    NEW("新剧", "new-drama", "hongguo-new");
+
+    val title
+        get() = if (this == NEW) "新剧榜" else "${label}热播榜"
 
     val loader
         get() = "rank_$route/page"
@@ -35,7 +39,6 @@ data class RankSnapshot(val board: RankBoard, val items: List<Series>, val ranki
         }
 }
 
-/** Retained while visiting details or another tab, bounded to four boards. */
 /**
  * 每个榜单独立的会话缓存：TTL 内切换零请求，过期后由界面层静默续期；
  * 在途标记按榜去重，多个榜单可并行加载、互不取消。真正的重新获取只发生在

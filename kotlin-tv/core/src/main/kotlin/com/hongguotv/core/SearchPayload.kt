@@ -45,6 +45,7 @@ internal object SearchPayload {
                     else -> emptyList()
                 }
                 for (video in videos) {
+                    if (!playable(video)) continue
                     val id = video.str("series_id").ifEmpty { row.str("book_id").ifEmpty { row.str("search_result_id") } }
                     // A multi-season cell has one row heading but several distinct video titles.
                     val title = cleanTitle(video.str("series_name").ifEmpty { video.str("series_title") }
@@ -69,6 +70,9 @@ internal object SearchPayload {
             tab.str("search_id"), tab.str("passback"), tab.str("next_offset").toIntOrNull()?.takeIf { it >= 0 })
     }
 
+    fun playable(video: JSONObject): Boolean =
+        !video.optBoolean("disable_play") && video.optInt("content_type") != 1007
+
     fun prioritize(items: List<Series>, keyword: String): List<Series> {
         val query = normalized(keyword)
         if (query.isEmpty()) return items
@@ -76,13 +80,31 @@ internal object SearchPayload {
         if (query.any { it in 'a'..'z' } && query.all { it in 'a'..'z' || it.isDigit() }) return items
         // Keep the requested title and its other seasons, not unrelated upstream recommendations.
         val seriesQuery = query.replace(Regex("第[零〇一二三四五六七八九十百千万两0-9]+[季部集]"), "")
-        return items.filter { item ->
+        val requested = SeasonContinuation.season(keyword)
+        val family = SeasonContinuation.baseTitle(keyword)
+        fun rank(item: Series): Int {
+            val title = normalized(item.title)
+            return when {
+                title == query -> 0
+                requested != null && SeasonContinuation.baseTitle(item.title) == family &&
+                    SeasonContinuation.season(item.title, item.badge, item.tags) == requested -> 0
+                title.startsWith(query) -> 1
+                title.contains(query) -> 2
+                else -> 3
+            }
+        }
+        val matches = items.filter { item ->
             val title = normalized(item.title)
             title.contains(query) || (seriesQuery.length >= 2 && title.contains(seriesQuery))
-        }.sortedBy { item ->
-            val title = normalized(item.title)
-            when { title == query -> 0; title.startsWith(query) -> 1; title.contains(query) -> 2; else -> 3 }
         }
+        // Keep server order between equally relevant families. A specific season wins within
+        // its own family, even when the search and title use different numeral systems.
+        return matches.groupBy { SeasonContinuation.baseTitle(it.title).ifBlank { it.id } }.values
+            .sortedBy { group -> group.minOf(::rank) }
+            .flatMap { group ->
+                group.sortedWith(compareBy<Series> { if (requested != null && rank(it) == 0) 0 else 1 }
+                    .thenBy { SeasonContinuation.season(it.title, it.badge, it.tags) ?: 0 })
+            }
     }
 
     private fun cleanTitle(value: String): String = Jsoup.parse(value).text().trim()

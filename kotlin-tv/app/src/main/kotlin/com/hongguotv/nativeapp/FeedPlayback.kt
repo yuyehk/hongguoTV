@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 // 首页试播的数据与播放器适配：将内容接口和 Media3 播放实现接入试播组件。
 
 import android.content.Context
@@ -59,7 +61,7 @@ internal class PublicFeedBackend(
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
-            .build(),
+            .buildForApp(),
     account: AccountCredentials? = null,
     private val startupCache: FeedStartupCache? = null,
 ) : FeedBackend {

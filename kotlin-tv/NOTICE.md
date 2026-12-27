@@ -1,5 +1,17 @@
 # 原生版第三方声明
 
+2026-12-27 参考 N3urda/hongguoTV 的两个 GPL-3.0-only 提案，按我方网络客户端和 Media3 版本适配。
+
+- [#234 · 设备内 IPv4 选择](https://github.com/N3urda/hongguoTV/pull/234)，提交 `5e1c86425266bcd12d068e6638a558d58a4fc673`
+- [#228 · HEVC 软件解码标记](https://github.com/N3urda/hongguoTV/pull/228)，提交 `7874feca303ee3e6e95927cf521e6a94fa3eede6`
+
+本次还参考了 [jackotom/hongguo-drama 10.4.8](https://github.com/jackotom/hongguo-drama/releases/tag/v10.4.8) 的新剧榜入口、
+[多季搜索与播放恢复](https://github.com/jackotom/hongguo-drama/commit/b6dc8d24eb2ee45b68312745a2f9caf0462855bc)、
+[预加载取消](https://github.com/jackotom/hongguo-drama/commit/e5818f5148e57d544309cb6f74e308b0199bcb16)、
+[旧记录保护](https://github.com/jackotom/hongguo-drama/commit/ef21cee951e520cccea474f351350095cf131e4f) 和
+[分段读取](https://github.com/jackotom/hongguo-drama/commit/11902db6d8e7849a0f43019a3deea5b68af7ecb2) 的处理思路。
+相关功能以 Kotlin 实现，沿用 Android 本地存储与原生播放器。
+
 2026-11-21 播放修复参考 jackotom/hongguo-drama（GPL-3.0-only），固定提交
 `92df757ed7be8ea658ee274a6a429b77f49e54e8` 的 `src/native/app-source.js` 与
 `src/native/playback-v5.js`：https://github.com/jackotom/hongguo-drama/commit/92df757ed7be8ea658ee274a6a429b77f49e54e8 。

@@ -211,6 +211,48 @@ class RankingScreenTest {
             .get(screen) as TextView
 
     @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h800dp-port-mdpi")
+    fun newDramaIsReachableOnNarrowScreensAndDoesNotReloadThePreviousBoard() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val tools = TvTools(activity)
+        try {
+            val state = RankBrowserState()
+            val nav = List(7) { TextView(activity).apply { id = View.generateViewId() } }
+            val requests = mutableListOf<String>()
+            val screen = RankingScreen(activity, state, nav, tools, { _, _ -> }, {}, { _, _ -> }) { board, done ->
+                requests += board.route
+                done(RankSnapshot(board, listOf(Series("2", "新作")), ComicRanking(emptyMap(), 1, "")), null)
+            }
+            activity.setContentView(screen)
+            screen.start(true, false)
+            val controls = controlButtons(screen)
+            val new = controls.singleOrNull { it.text == "新剧" }
+            assertNotNull("缺少新剧榜入口", new)
+            new!!.performClick()
+            screen.measure(View.MeasureSpec.makeMeasureSpec(328, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(740, View.MeasureSpec.EXACTLY))
+            screen.layout(0, 0, 328, 740)
+            assertEquals(listOf("hot-drama", "new-drama"), requests)
+            assertEquals("新剧", state.board.label)
+            assertTrue(views(screen).filterIsInstance<TextView>().any { it.text == "新剧榜" })
+            assertTrue(new.isSelected)
+            for (control in controls) {
+                val bounds = android.graphics.Rect()
+                control.getDrawingRect(bounds)
+                screen.offsetDescendantRectToMyCoords(control, bounds)
+                assertTrue("控件越界 " + control.text, bounds.width() > 0 && bounds.left >= 0 && bounds.right <= screen.width)
+            }
+            controls.first().performClick()
+            new.performClick()
+            assertEquals(2, requests.size)
+        } finally {
+            tools.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
     fun switchingBoardsWhileLoadingStartsNewLoadAndDiscardsStaleResult() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
@@ -252,6 +294,15 @@ class RankingScreenTest {
             val loadingText = statusLine(screen).text.toString()
             stale?.invoke(null, "读取失败")
             assertEquals(loadingText, statusLine(screen).text.toString())
+
+            val controls = controlButtons(screen)
+            val fresh = controls.single { it.text == "新剧" }
+            assertEquals(fresh.id, controls[RankBoard.AI.ordinal].nextFocusRightId)
+            fresh.performClick()
+            layout(screen)
+            assertEquals("new-drama", requested.last().route)
+            assertEquals(fresh.id, nav[2].nextFocusDownId)
+            assertEquals("新剧", state.board.label)
         } finally {
             tools.destroy()
             controller.pause().stop().destroy()

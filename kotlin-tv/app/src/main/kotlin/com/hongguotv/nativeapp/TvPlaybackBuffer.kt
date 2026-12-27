@@ -19,6 +19,8 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.metadata.MetadataOutput
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
@@ -34,6 +36,7 @@ internal object TvPlaybackBuffer {
     const val NEXT_DURATION_US = 3_000_000L
     const val LOAD_CHECK_BYTES = 128 * 1024
     private const val NEXT_READY_US = 12_000_000L
+    private const val EARLY_VIDEO_US = 83_000L
 
     // Queued sources expire after 120s. Plan in wall time so fast playback cannot
     // borrow bandwidth from the current episode when only a few seconds remain buffered.
@@ -79,6 +82,25 @@ internal object TvPlaybackBuffer {
         ): Array<Renderer> = super.createRenderers(eventHandler, videoRendererEventListener,
             audioRendererEventListener, textRendererOutput, metadataRendererOutput).also(timing::configure)
 
+        override fun buildVideoRenderers(
+            context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
+            enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: VideoRendererEventListener,
+            allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>,
+        ) {
+            if (extensionRendererMode != EXTENSION_RENDERER_MODE_OFF) {
+                super.buildVideoRenderers(context, extensionRendererMode, mediaCodecSelector,
+                    enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out)
+                return
+            }
+            val builder = MediaCodecVideoRenderer.Builder(context)
+                .setMediaCodecSelector(mediaCodecSelector).setCodecAdapterFactory(getCodecAdapterFactory())
+                .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs).setEnableDecoderFallback(enableDecoderFallback)
+                .setEventHandler(eventHandler).setEventListener(eventListener)
+                .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+                .setEarlySchedulingThresholdUs(EARLY_VIDEO_US).setEnableDurationToProgressUs(true)
+            out += EpisodeVideoRenderer(context.applicationContext, builder)
+        }
+
         override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
             val platform = super.getCodecAdapterFactory()
             val audio = DefaultMediaCodecAdapterFactory(context).forceDisableAsynchronous()
@@ -109,7 +131,7 @@ internal object TvPlaybackBuffer {
         .setMediaCodecSelector(DecoderPolicy.selector(context, episode = true))
         // Queue roughly one more 30 fps frame with its original presentation timestamp.
         // Allow the renderer to report its next deadline instead of polling between frames.
-        .setVideoRendererEarlySchedulingThresholdUs(83_000L)
+        .setVideoRendererEarlySchedulingThresholdUs(EARLY_VIDEO_US)
         .setEnableMediaCodecVideoRendererDurationToProgressUs(true)
 
     fun create(): LoadControl {

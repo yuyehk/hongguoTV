@@ -414,6 +414,7 @@ class MainActivity : Activity() {
     // 启动入口：创建根容器，初始化账户和媒体控制，再异步读取本机记录。
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        NetworkEgress.select(FeaturePreferences(this).networkProtocol)
         val identity = getSharedPreferences("device_identity", Context.MODE_PRIVATE)
         val savedId = identity.getString("device_id", null)
         val deviceId = savedId?.takeIf(DeviceIdentity::isValid) ?: DeviceIdentity.create().also { identity.edit().putString("device_id", it).apply() }
@@ -2750,6 +2751,10 @@ class MainActivity : Activity() {
         featureTools.setCurrentSeries(data.series)
         featureTools.playbackStarted(data.series.id)
         val selectedKey=episodeKey(data.episodes[selectedIndex])
+        // A just-claimed preload can have a RemoteVideo before it has a selected rendition.
+        val stalledUrl = (currentRendition?.url ?: video?.info?.url)?.takeIf {
+            recovering && selectedIndex == episodeIndex && !autoDowngrade && fullHdLocked()
+        }
         val queuedClaim=queuedNext?.takeIf { position==0L && !recovering && it.key==selectedKey &&
             playbackStarted-it.preparedAt in 0..120_000 }?.also { queuedNext=null }
         val prefetched=queuedClaim?.remote ?: if(position==0L && !recovering) preparedNext.take(selectedKey) else null
@@ -2820,7 +2825,9 @@ class MainActivity : Activity() {
         android.util.Log.i("HongguoTV","Episode resolve episode=${episodeIndex+1} prepared=${prefetched!=null} retainedFrame=$reuse")
         work({ queuedClaim?.opened ?: prefetched?.let { OpenedStream(it,null,emptyList(),it.trackInfo()) }
             ?: openStream(repository.http,repository,requestedId,maxQuality,CodecCapabilities::supports,
-                requireFullHd=fixed,hardwarePreference=hardware) { it==null || CodecCapabilities.supports(it) }
+                requireFullHd=fixed,hardwarePreference=hardware, stalledUrl=stalledUrl) {
+                it == null || CodecCapabilities.supports(it)
+            }
             ?: throw IncompatibleEpisodeException("没有电视可播放的编码或清晰度") }, { opened ->
             val remote=opened.video
             val previousVideo=video; val previousHttp=playbackHttp
@@ -3084,7 +3091,7 @@ class MainActivity : Activity() {
         // Reuse the anonymous model session; media warming keeps its own transport and cancellation.
         val http=repository.http.newBuilder().dispatcher(okhttp3.Dispatcher()).connectionPool(okhttp3.ConnectionPool())
             .connectTimeout(8,java.util.concurrent.TimeUnit.SECONDS).readTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
-            .callTimeout(20,java.util.concurrent.TimeUnit.SECONDS).build()
+            .callTimeout(20,java.util.concurrent.TimeUnit.SECONDS).buildForApp()
         val source=repository; prefetchHttp=http
         val hardware = DecoderPolicy.episodeHardwarePreference(this)
         val scope=RequestScope(); prefetchScope=scope
@@ -3161,8 +3168,8 @@ class MainActivity : Activity() {
             if (action != PlaybackHealth.Action.NONE) {
                 android.util.Log.w("HongguoTV", "Playback $action posMs=$position currentMs=$ahead quality=$attemptedQuality dropped=${counters.droppedBufferCount}")
                 deferPrefetchUntil = now + 10_000
-                // A moving stream keeps its current decoder and queue. Only a stopped clock
-                // AND stopped video output justify reopening at the saved position.
+                // Keep the current decoder and queue during overload. A confirmed freeze
+                // may reopen the same episode only once, at its last clock position.
                 if (action == PlaybackHealth.Action.FROZEN && !freezeRetried) {
                     freezeRetried = true
                     playEpisode(episodeIndex, position, requestedAutoplay, recovering = true)

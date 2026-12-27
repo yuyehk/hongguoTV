@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -130,7 +132,7 @@ object ThirdCms {
 /** Independent unsigned GET requests; starts only following a source-screen action. */
 class ThirdCmsClient {
     private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(18, TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
+        .callTimeout(18, TimeUnit.SECONDS).retryOnConnectionFailure(false).buildForApp()
     private val calls = java.util.Collections.synchronizedSet(mutableSetOf<Call>())
     private val searches = java.util.Collections.synchronizedSet(mutableSetOf<java.util.concurrent.ExecutorService>())
     private val cancellation = java.util.concurrent.atomic.AtomicLong()

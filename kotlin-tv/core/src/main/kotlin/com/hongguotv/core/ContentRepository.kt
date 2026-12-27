@@ -165,7 +165,7 @@ class ContentRepository(
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(45, TimeUnit.SECONDS)
             .cookieJar(MemoryCookies())
-            .build(),
+            .buildForApp(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val signer = Signer()
@@ -482,19 +482,28 @@ class ContentRepository(
         }
         return result
     }
-    // N3urda/hongguoTV 2ee8394: a blocked web page must not be parsed as an empty result.
-    private fun searchPageBody(url: String, retryTransient: Boolean): String? {
+    private val webSearchHttp by lazy {
+        searchSession.transport.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS).build()
+    }
+
+    // Only website-first searches have an unused App route. A typed search may already
+    // have tried the App. Do not bounce between sources or spend two timeouts on one host.
+    private fun searchPageBody(url: String, recoverTransport: Boolean): String? {
+        val client = if (recoverTransport) webSearchHttp else searchSession.transport
         val body = try {
             try {
-                text(url, retryTransient = retryTransient, client = searchSession.transport)
+                text(url, client = client)
             } catch (error: ContentHttpException) {
-                if (retryTransient || error.statusCode !in 502..504) throw error
+                if (error.statusCode !in 502..504 && !(recoverTransport && error.statusCode == 500)) throw error
                 RequestScope.ensureActive()
-                text(url, client = searchSession.transport)
+                text(url, client = client)
             }
-        } catch (error: ContentHttpException) {
+        } catch (error: IOException) {
             RequestScope.ensureActive()
-            if (error.statusCode == 403 || error.statusCode == 444) return null
+            if (error is ContentHttpException && error.statusCode in setOf(403, 444)) return null
+            if (recoverTransport && canRecoverCatalog(error)) return null
             throw error
         }
         RequestScope.ensureActive()
@@ -507,15 +516,34 @@ class ContentRepository(
         return appSearchAll(keyword, page, type)
     }
 
+    private fun websiteSearchItems(rows: JSONArray, type: ContentType?): List<Series> {
+        val genre = when (type) {
+            ContentType.COMIC -> "205"
+            ContentType.SHORT -> "203"
+            null -> null
+        }
+        return valid(rows.objects().flatMap { row ->
+            val videos = row.optJSONArray("video_data")?.objects()
+                ?: listOf(row.optJSONObject("video_data") ?: row)
+            videos.filter { video ->
+                SearchPayload.playable(video) &&
+                    (genre == null || video.str("genre").ifBlank { row.str("genre") } == genre)
+            }.map { video ->
+                val parsed = card(video)
+                if (parsed.title.isNotBlank()) parsed
+                else parsed.copy(title = video.str("title").ifBlank { row.str("name") })
+            }
+        })
+    }
+
     private fun webSearch(keyword: String,page: Int,type: ContentType): CatalogPage {
         val url="$site/api/search/result/?query=${Signer.encode(keyword)}&page=$page"
-        val body = searchPageBody(url, retryTransient = false)
+        val body = searchPageBody(url, recoverTransport = false)
             ?: return recoverWebsiteSearch(keyword, page, type)
         val data=try { JSONObject(body) } catch(e: org.json.JSONException) { throw IOException("搜索数据格式异常，请稍后重试",e) }
         val rows=data.optJSONArray("searchList") ?: throw IOException("搜索数据结构已变化")
         if(data.optInt("pageNum",page)!=page) throw IOException("搜索分页信息异常，请重新搜索")
-        val genre=if(type==ContentType.COMIC) "205" else "203"
-        val items=valid(rows.objects().filter { (it.optJSONObject("video_data") ?: it).str("genre")==genre }.map(::card))
+        val items = websiteSearchItems(rows, type)
         val lastPage=data.optInt("totalPages",page)
         // A genre-filtered page can be empty while subsequent source pages still contain matches.
         return CatalogPage(items,data.optBoolean("hasMore",false) && page<minOf(lastPage,100))
@@ -587,8 +615,35 @@ class ContentRepository(
     }
 
     /** The public website now loads cross-category results through its JSON endpoint. */
-    fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage =
-        searchAllPage(keyword, page, type = type)
+    fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
+        val primary = searchAllPage(keyword, page, type = type)
+        // Only enrich one exact family on the first combined results page. Related-work
+        // responses do not reliably carry the genre needed by single-category searches.
+        if (page != 1 || type != null || primary.items.isEmpty()) return primary
+        val family = SeasonContinuation.baseTitle(keyword)
+        if (family.length < 2) return primary
+        val requested = SeasonContinuation.season(keyword)
+        val seed = primary.items.firstOrNull {
+            SeasonContinuation.baseTitle(it.title) == family &&
+                (requested != null || SeasonContinuation.season(it.title, it.badge, it.tags) != null)
+        } ?: return primary
+        val related = try {
+            loadRelated(seed.id, force = false, forSearch = true)
+        } catch (error: IOException) {
+            checkCatalogCancellation(error)
+            return primary
+        }
+        RequestScope.ensureActive()
+        val extra = related.filter {
+            it.confirmed && !it.upcoming && SeasonContinuation.baseTitle(it.series.title) == family &&
+                SeasonContinuation.season(it.series.title, it.season) != null
+        }.map {
+            if (SeasonContinuation.season(it.series.title) != null) it.series
+            else it.series.copy(badge = it.season + " · " + it.series.badge)
+        }
+        if (extra.isEmpty()) return primary
+        return primary.copy(items = SearchPayload.prioritize((primary.items + extra).distinctBy { it.id }, keyword))
+    }
 
     private fun searchAllPage(keyword: String, page: Int, preserveMore: Boolean = false,
                               type: ContentType? = null): CatalogPage {
@@ -597,7 +652,7 @@ class ContentRepository(
         val route = type to keyword
         if (synchronized(appSearchRoutes) { route in appSearchRoutes })
             return appSearchAll(keyword, page, type)
-        val raw = searchPageBody("$site/api/search/result?query=${Signer.encode(keyword)}&page=$page", retryTransient = true)
+        val raw = searchPageBody("$site/api/search/result?query=${Signer.encode(keyword)}&page=$page", recoverTransport = true)
             ?: return recoverWebsiteSearch(keyword, page, type)
         val section =
             try {
@@ -608,10 +663,7 @@ class ContentRepository(
         if (section.has("pageNum") && section.optInt("pageNum") != page)
             throw IOException("搜索页码不匹配，请重新搜索")
         val rows = section.optJSONArray("searchList") ?: throw IOException("搜索数据结构已变化")
-        val items = SearchPayload.prioritize(valid(rows.objects().filter {
-            type == null || (it.optJSONObject("video_data") ?: it).str("genre") ==
-                if (type == ContentType.COMIC) "205" else "203"
-        }.map(::card)), keyword)
+        val items = SearchPayload.prioritize(websiteSearchItems(rows, type), keyword)
         val more =
             when {
                 section.has("hasMore") -> section.optBoolean("hasMore")
@@ -714,7 +766,16 @@ class ContentRepository(
             failure.message in setOf("Canceled", "请求已取消")) throw failure
     }
 
-    fun related(id: String, force: Boolean = false): List<RelatedWork> {
+    fun related(id: String, force: Boolean = false): List<RelatedWork> =
+        loadRelated(id, force, forSearch = false)
+
+    private val seasonLookupHttp by lazy {
+        http.newBuilder().callTimeout(1500, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false).followRedirects(false).build()
+    }
+
+    private fun loadRelated(id: String, force: Boolean, forSearch: Boolean): List<RelatedWork> {
+        RequestScope.ensureActive()
         require(id.matches(Regex("[0-9]{1,30}")))
         if (!force)
             synchronized(relatedCache) {
@@ -759,15 +820,17 @@ class ContentRepository(
                 "api5-normal-sinfonlinec.fqnovel.com",
                 "api5-normal-hl.fqnovel.com",
                 "api5-normal-lf.fqnovel.com",
-            )) {
+            ).take(if (forSearch) 1 else 3)) {
             try {
                 val request = signer.sign("https://$host/reading/bookapi/plan/v:version/", values)
-                val raw = text(request.url, request)
+                val raw = text(request.url, request, client = if (forSearch) seasonLookupHttp else http)
                 if (raw.isBlank()) {
                     failure = IOException("相关作品接口暂无响应")
                     continue
                 }
                 val rows = RelatedWorks.parse(raw, id)
+                RequestScope.ensureActive()
+                if (forSearch && rows.isEmpty()) return rows
                 synchronized(relatedCache) {
                     if (relatedCache.size >= 8) relatedCache.remove(relatedCache.keys.first())
                     relatedCache[id] = rows

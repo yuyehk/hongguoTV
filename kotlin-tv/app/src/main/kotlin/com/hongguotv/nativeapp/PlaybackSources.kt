@@ -9,6 +9,8 @@ import com.hongguotv.core.Rendition
 import com.hongguotv.core.VideoTracks
 import com.hongguotv.core.RequestScope
 import com.hongguotv.core.StreamLadder
+import com.hongguotv.core.VideoRangeHttpException
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.util.Timer
@@ -25,6 +27,14 @@ internal class OpenedStream(
     val tiers: List<Rendition>,
     val track: VideoTracks.Track?,
 )
+
+private fun transientPreparationFailure(error: IOException) = when (error) {
+    is VideoRangeHttpException -> error.status in setOf(408, 500, 502, 503, 504)
+    is SocketTimeoutException, is java.net.SocketException, is java.io.EOFException,
+    is java.net.UnknownHostException -> true
+    is InterruptedIOException -> error.message == "timeout"
+    else -> false
+}
 
 /** A temporary preparation deadline; it must never follow a successful stream into playback. */
 private fun prepareVideo(video: RemoteVideo, initialBytes: Int, deadlineNanos: Long?) {
@@ -76,6 +86,7 @@ internal fun openStream(
     allowIdentityRecovery: Boolean = true,
     requireFullHd: Boolean = false,
     hardwarePreference: ((Rendition) -> Boolean)? = null,
+    stalledUrl: String? = null,
     supportsTrack: (VideoTracks.Track?) -> Boolean,
 ): OpenedStream? {
     val ladder = repository.streamLadder(id, allowIdentityRecovery, preferredQuality = maxQuality)
@@ -90,9 +101,17 @@ internal fun openStream(
             }
             accelerated + others
         } else preferred
-        for (rendition in ordered + candidates.renditions) {
+        val sequence = ordered + candidates.renditions
+        val stalledPath = stalledUrl?.substringBefore('?')
+        val routes = if (requireFullHd && stalledPath != null) {
+            sequence.sortedBy { it.url.substringBefore('?') == stalledPath }
+        } else sequence
+        var transportFailure: IOException? = null
+        for (rendition in routes) {
             RequestScope.ensureActive()
             if (!attempted.add(rendition.url)) continue
+            // Declared 1080P may turn out to be 720P. Skipping it is not a network retry.
+            val retryingTransport = transportFailure != null
             val video = RemoteVideo(http, rendition.toStreamInfo())
             try {
                 prepareVideo(video, initialBytes, deadlineNanos)
@@ -106,9 +125,16 @@ internal fun openStream(
                 video.close()
             } catch (error: Exception) {
                 video.close()
-                throw error
+                RequestScope.ensureActive()
+                // Only foreground Full HD may try a second URL after a transient failure.
+                // This reuses the same model and never changes the user's quality ceiling.
+                if (!requireFullHd || !allowIdentityRecovery || retryingTransport ||
+                    error !is IOException || !transientPreparationFailure(error)) throw error
+                transportFailure = error
             }
+            if (retryingTransport) break
         }
+        transportFailure?.let { throw it }
         return null
     }
     val tiers = ladder.renditions + ladder.qualityUpgrades

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 import com.hongguotv.core.RequestScope
 import java.io.File
 import java.io.IOException
@@ -40,7 +42,7 @@ internal class AppUpdateSource(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS).build(),
+        .callTimeout(90, TimeUnit.SECONDS).buildForApp(),
 ) {
     fun check(currentVersion: String): AppUpdate? {
         val current = VERSION.matchAt(currentVersion, 0) ?: throw IOException("无法识别当前版本。")

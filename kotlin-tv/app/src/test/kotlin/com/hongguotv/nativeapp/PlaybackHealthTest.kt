@@ -6,6 +6,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackHealthTest {
+    @Test fun stalledPictureWithAdvancingAudioNeedsPersistentDecoderDrops() {
+        val health = PlaybackHealth()
+        repeat(10) { i ->
+            assertEquals(Action.NONE, health.observe(i * 1_000L, i * 1_000L, 30_000, 1f, 28, 0))
+        }
+        health.reset()
+        repeat(6) { i ->
+            assertEquals(Action.NONE, health.observe(i * 1_000L, i * 1_000L, 30_000, 1f, 28, 4 * i))
+        }
+        assertEquals(Action.FROZEN, health.observe(6_000L, 6_000L, 30_000, 1f, 28, 24))
+    }
+
+    @Test fun decoderQueueCanMoveWithoutReportingAFrozenImage() {
+        val health = PlaybackHealth()
+        for (i in 0..20) {
+            assertEquals(Action.NONE, health.observe(i * 1_000L, i * 1_000L, 30_000, 1f, 5 + i / 4, 10 * i))
+        }
+    }
+
     private fun simulate(step: Long = 700L, speed: Float = 1f, audio: Boolean = true,
         drop: Boolean = true, ahead: Long = 30_000L): PlaybackHealth.Action {
         val health = PlaybackHealth()

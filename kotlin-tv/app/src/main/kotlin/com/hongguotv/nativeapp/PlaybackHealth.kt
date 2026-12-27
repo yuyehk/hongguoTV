@@ -10,12 +10,14 @@ internal class PlaybackHealth {
     private var start: Sample? = null
     private var previous: Sample? = null
     private var stillSince = 0L
+    private var pictureStall: Sample? = null
     private var underruns = 0
 
     fun audioUnderrun() { underruns++ }
     fun reset() {
         start = null
         previous = null
+        pictureStall = null
         underruns = 0
     }
 
@@ -31,11 +33,18 @@ internal class PlaybackHealth {
             frames < last.frames || drops < last.drops || position < last.position ||
             position - last.position > (now - last.time) * speed + 1_000) {
             start = sample
+            pictureStall = null
             stillSince = now
             return Action.NONE
         }
         if (position != last.position || frames != last.frames) stillSince = now
-        if (now - stillSince >= 6_000) {
+        // A moving audio clock alone is not proof of a moving image. Require continued
+        // decoder drops as well, so intentional still frames do not restart the episode.
+        val stalled = if (position > last.position && frames == last.frames && drops > last.drops)
+            pictureStall ?: last else null
+        pictureStall = stalled
+        if (now - stillSince >= 6_000 ||
+            stalled != null && now - stalled.time >= 6_000 && drops - stalled.drops >= 12) {
             reset()
             return Action.FROZEN
         }

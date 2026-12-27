@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 // 账户界面与状态协调：连接登录、云端记录及页面刷新回调。
 
 import android.app.Activity
@@ -38,7 +40,7 @@ class AccountController internal constructor(private val activity: Activity, pri
     private val store: AccountStore, private val http: okhttp3.OkHttpClient) {
     constructor(activity: Activity, play: (CloudProgress)->Unit):this(activity,play,AccountStore(activity),
         okhttp3.OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS)
-            .callTimeout(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build())
+            .callTimeout(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).buildForApp())
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val client = CloudAccountClient(http)

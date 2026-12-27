@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.*
@@ -20,7 +22,7 @@ class TvSocial(
     private val identity: () -> Pair<String, String>?,
     private val readComments: (String, String, String) -> JSONObject = AppCommentPages()::read,
     private val readReviews: (String, String) -> JSONObject =
-        PublicComments(okhttp3.OkHttpClient())::read,
+        PublicComments(okhttp3.OkHttpClient.Builder().buildForApp())::read,
 ) {
     private val emoji = CommentEmoji(activity)
     private val main = Handler(Looper.getMainLooper())

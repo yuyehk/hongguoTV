@@ -85,19 +85,29 @@ class LibraryIndex(data: BackupData, updates: Map<String, FavoriteUpdate> = empt
 
 /** Keeps the native-library-v1 disk keys and rich local metadata compatible with older APKs. */
 object LibraryDisk {
-    fun decode(values: Map<String, *>): LibraryIndex {
-        fun rows(key: String) = runCatching { JSONArray(values[key] as? String ?: "[]") }.getOrDefault(JSONArray())
-        fun series(key: String): List<Series> {
-            val data = rows(key)
-            return (0 until data.length()).mapNotNull { runCatching { Series.fromJson(data.getJSONObject(it)) }.getOrNull() }
+    fun decode(values: Map<String, *>): LibraryIndex = decode(values) { _, _ -> }
+
+    /** A partial read is useful for display, but is never a safe replacement for its input. */
+    fun decode(values: Map<String, *>, preserve: (String, String) -> Unit): LibraryIndex {
+        fun <T> rows(key: String, parse: (JSONObject) -> T): List<T> {
+            val raw = values[key] as? String ?: return emptyList()
+            val data = runCatching { JSONArray(raw) }.getOrNull()
+            if (data == null) {
+                if (raw.isNotBlank()) preserve(key, raw)
+                return emptyList()
+            }
+            val items = (0 until data.length()).mapNotNull { i ->
+                runCatching { parse(data.getJSONObject(i)) }.getOrNull()
+            }
+            if (items.size != data.length()) preserve(key, raw)
+            return items
         }
+        fun readSeries(row: JSONObject) = Series.fromJson(row).also { require(it.id.isNotBlank()) }
+        fun series(key: String) = rows(key, ::readSeries)
         fun ids(key: String) = (values[key] as? Set<*>)?.filterIsInstance<String>()?.toSet().orEmpty()
-        val history = rows("progress").let { rows ->
-            (0 until rows.length()).mapNotNull { i -> runCatching {
-                val o = rows.getJSONObject(i)
-                BackupProgress(Series.fromJson(o.getJSONObject("series")), o.getString("episodeId"), o.getInt("episodeIndex"),
-                    o.getLong("position"), o.getLong("duration"), o.optBoolean("completed"), o.getLong("updatedAt"))
-            }.getOrNull() }
+        val history = rows("progress") { o ->
+            BackupProgress(readSeries(o.getJSONObject("series")), o.getString("episodeId"), o.getInt("episodeIndex"),
+                o.getLong("position"), o.getLong("duration"), o.optBoolean("completed"), o.getLong("updatedAt"))
         }
         val rawUpdates = runCatching { JSONObject(values["favoriteUpdates"] as? String ?: "{}") }.getOrDefault(JSONObject())
         val updates = rawUpdates.keys().asSequence().mapNotNull { id -> FavoriteUpdate.decode(rawUpdates.optJSONObject(id))?.let { id to it } }.toMap()

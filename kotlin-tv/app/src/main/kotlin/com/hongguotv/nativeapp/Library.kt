@@ -32,6 +32,9 @@ class Library(context: Context) {
     private val homePrefs by lazy {
         app.getSharedPreferences("native-home-cache-v1", Context.MODE_PRIVATE)
     }
+    // Accessed only before onReady on the loader, then on the main thread. Original JSON
+    // stays in place until a write can atomically save both the new rows and the old bytes.
+    private val pendingRecovery = mutableMapOf<String, String>()
     private val writes =
         LatestWriteQueue<String, () -> Any?>(
             "hongguotv-library-write",
@@ -81,7 +84,8 @@ class Library(context: Context) {
                 }
                 synchronized(retiredWrites) { retiredWrites.removeAll(retired.toSet()) }
                 val values = prefs.all
-                val loaded = LibraryDisk.decode(values)
+                pendingRecovery.clear()
+                val loaded = LibraryDisk.decode(values) { key, raw -> pendingRecovery[key] = raw }
                 val now = System.currentTimeMillis()
                 val cached = mutableMapOf<ContentType, CatalogPage>()
                 val stamps = mutableMapOf<ContentType, Long>()
@@ -138,11 +142,13 @@ class Library(context: Context) {
         val state = state()
         val batch = linkedMapOf<String, () -> Any?>()
         keys.forEach { key ->
+            pendingRecovery.remove(key)?.let { raw -> batch["recovery-$key"] = { raw } }
             // Each lambda captures an immutable snapshot; JSON is built by the serial writer.
             batch[key] =
                 when (key) {
                     "favorites" -> state.favorites().let { rows -> { LibraryDisk.series(rows) } }
                     "later" -> state.later().let { rows -> { LibraryDisk.series(rows) } }
+                    "recovery-progress" -> { -> null }
                     "progress" -> state.history().let { rows -> { LibraryDisk.history(rows) } }
                     "favoriteUpdates" ->
                         state.updates().let { rows -> { LibraryDisk.updates(rows) } }
@@ -217,12 +223,12 @@ class Library(context: Context) {
 
     fun removeHistory(id: String) {
         state().removeHistory(id)
-        persist("progress", "watched")
+        persist("progress", "watched", "recovery-progress")
     }
 
     fun clearHistory() {
         state().clearHistory()
-        persist("progress", "watched")
+        persist("progress", "watched", "recovery-progress")
     }
 
     fun observeFavorite(id: String, count: Int, now: Long, acknowledge: Boolean = false) {

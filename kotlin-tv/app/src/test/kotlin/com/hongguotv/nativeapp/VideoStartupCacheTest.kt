@@ -16,7 +16,63 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class VideoStartupCacheTest {
-    private fun rangeFixture(file: ByteArray, ranges: MutableList<String>): RemoteVideo {
+    @Test fun openEndedReadResumesAfterShortBodyWithoutSkippingOrRepeatingBytes() {
+        val size = 256 * 1024
+        val file = ByteArray(size + 96) { (it % 239).toByte() }
+        java.nio.ByteBuffer.wrap(file).putInt(8).put("ftyp".toByteArray()).putInt(8).put("moov".toByteArray())
+        val starts = mutableListOf<Int>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val range = chain.request().header("Range")!!.removePrefix("bytes=").split('-').map(String::toInt)
+            val start = range.first()
+            val end = minOf(range.last(), file.lastIndex)
+            starts += start
+            val actual = if (start == size) start + 17 else end + 1
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(206).message("partial").header("Content-Range", "bytes $start-$end/${file.size}")
+                .body(file.copyOfRange(start, actual).toResponseBody()).build()
+        }.build()
+        val video = RemoteVideo(http, StreamInfo("https://example.test/video", null, "测试")).prepare()
+        val errors = mutableListOf<Throwable>()
+        val source = VideoDataSource(video) { errors += it }
+        try {
+            assertEquals(96L, source.open(DataSpec.Builder().setUri("https://example.test/video")
+                .setPosition(size.toLong()).build()))
+            val output = ByteArray(96)
+            var pos = 0
+            while (pos < output.size) {
+                val count = source.read(output, pos, output.size - pos)
+                assertTrue("仅在完整读取后才可视为结束", count > 0)
+                pos += count
+            }
+            assertEquals(-1, source.read(ByteArray(1), 0, 1))
+            assertArrayEquals(file.copyOfRange(size, file.size), output)
+            assertEquals(listOf(0, size, size + 17), starts)
+            assertTrue(errors.isEmpty())
+        } finally {
+            source.close()
+            video.close()
+        }
+    }
+
+    @Test fun repeatedTruncationReportsOneFailureInsteadOfAnEpisodeEndOrAnUnboundedRetry() {
+        val start = 256 * 1024
+        val ranges = mutableListOf<String>()
+        val video = rangeFixture(ByteArray(start + 16), ranges, truncateAfterHeader = true)
+        val failures = mutableListOf<java.io.IOException>()
+        val source = VideoDataSource(video) { failures += it }
+        try {
+            source.open(DataSpec.Builder().setUri("https://example.test/video").setPosition(start.toLong()).build())
+            val error = assertThrows(java.io.EOFException::class.java) { source.read(ByteArray(16), 0, 16) }
+            assertSame(error, failures.single())
+            assertEquals(listOf("bytes=0-262143", "bytes=262144-262159", "bytes=262144-262159"), ranges)
+        } finally {
+            source.close()
+            video.close()
+        }
+    }
+
+    private fun rangeFixture(file: ByteArray, ranges: MutableList<String>,
+        truncateAfterHeader: Boolean = false): RemoteVideo {
         java.nio.ByteBuffer.wrap(file)
             .putInt(8)
             .put("ftyp".toByteArray())
@@ -35,7 +91,8 @@ class VideoStartupCacheTest {
                         .code(206)
                         .message("partial")
                         .header("Content-Range", "bytes ${limits[0]}-$end/${file.size}")
-                        .body(file.copyOfRange(limits[0], end + 1).toResponseBody())
+                        .body((if (truncateAfterHeader && limits[0] > 0) byteArrayOf()
+                            else file.copyOfRange(limits[0], end + 1)).toResponseBody())
                         .build()
                 }
                 .build()

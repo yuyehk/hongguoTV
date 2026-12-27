@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.hongguotv.core.Rendition
 
@@ -36,12 +37,16 @@ internal object DecoderPolicy {
         DecoderMode.SOFTWARE -> candidates.sortedBy { if (software(it)) 0 else 1 }
     }
 
+    // Some Android OMX stores omit softwareOnly for platform codecs (e.g. OMX.google).
+    fun isSoftware(info: MediaCodecInfo) =
+        info.softwareOnly || (!info.hardwareAccelerated && !info.vendor)
+
     fun selector(context: Context, episode: Boolean = false): MediaCodecSelector {
         val selected = videoMode(mode(context), episode)
         return MediaCodecSelector { mime, secure, tunneling ->
             val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
             if (secure || tunneling || !MimeTypes.isVideo(mime)) codecs
-            else order(codecs, selected, { it.hardwareAccelerated }) { it.softwareOnly }
+            else order(codecs, selected, { it.hardwareAccelerated }, ::isSoftware)
         }
     }
 
@@ -55,7 +60,7 @@ internal object DecoderPolicy {
         val height = rendition.height?.takeIf { it > 0 } ?: return false
         return runCatching {
             MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false).any {
-                it.hardwareAccelerated && !it.softwareOnly &&
+                it.hardwareAccelerated && !isSoftware(it) &&
                     it.isVideoSizeAndRateSupported(width, height, -1.0)
             }
         }.getOrDefault(false)

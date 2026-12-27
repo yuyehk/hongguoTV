@@ -18,6 +18,72 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PlaybackCodedSizeTest {
+    @Test fun retryAvoidsTheFrozenUrlEvenWithFreshQueryAndKeepsQuality() {
+        val rows = model(Triple("frozen", 1920, 1080), Triple("alternate", 1920, 1080),
+            Triple("low", 1280, 720))
+        val paths = mutableListOf<String>()
+        val http = http(rows, rows, mapOf("/frozen" to (1920 to 1080),
+            "/alternate" to (1920 to 1080)), paths)
+        val opened = checkNotNull(openStream(http, ContentRepository(http), "101", 1080, { true },
+            requireFullHd = true, stalledUrl = "https://cdn.example.test/frozen?time=old") { true })
+        try {
+            assertEquals(1080, opened.track?.height)
+            assertEquals(listOf("/alternate"), paths.filter { it in setOf("/alternate", "/frozen", "/low") })
+        } finally { opened.video.close() }
+    }
+
+    @Test fun mislabelledByteVc2TrackCannotEnterTheNativeQueue() {
+        assertFalse(CodecCapabilities.supports(com.hongguotv.core.VideoTracks.Track("bvc2", 1920, 1080)))
+        assertFalse(CodecCapabilities.supports("ByteVC2", 1920, 1080))
+        assertTrue(CodecCapabilities.supports("unspecified", null, null))
+    }
+
+    @Test fun brokenFullHdRouteCanUseAnotherFullHdStreamWithoutOpening720() {
+        val rows = model(Triple("first", 1920, 1080), Triple("second", 1920, 1080), Triple("low", 1280, 720))
+        val paths = mutableListOf<String>()
+        val http = http(rows, rows, mapOf("/second" to (1920 to 1080)), paths, failedMedia = setOf("/first"))
+        val opened = checkNotNull(openStream(http, ContentRepository(http), "101", 1080,
+            { true }, requireFullHd = true) { true })
+        try {
+            assertEquals(1080, opened.track?.height)
+            assertTrue(opened.rendition?.url?.endsWith("/second") == true)
+            assertTrue("/first" in paths)
+            assertFalse("/low" in paths)
+        } finally { opened.video.close() }
+    }
+
+    @Test fun badMetadataDoesNotUseUpTheSingleRetryAfterTransportFailure() {
+        val rows = model(Triple("mislabelled", 1920, 1080), Triple("offline", 1920, 1080),
+            Triple("healthy", 1920, 1080), Triple("low", 1280, 720))
+        val paths = mutableListOf<String>()
+        val http = http(rows, rows, mapOf("/mislabelled" to (1280 to 720), "/healthy" to (1920 to 1080)),
+            paths, failedMedia = setOf("/offline"))
+        val opened = checkNotNull(openStream(http, ContentRepository(http), "101", 1080,
+            { true }, requireFullHd = true) { true })
+        try {
+            assertEquals(1080, opened.track?.height)
+            assertEquals(listOf("/mislabelled", "/offline", "/healthy"), paths.takeLast(3))
+        } finally { opened.video.close() }
+    }
+
+    @Test fun transportRetryIsBoundedAndExcludedFromBackgroundPreload() {
+        for (foreground in listOf(true, false)) {
+            val rows = model(Triple("first", 1920, 1080), Triple("second", 1920, 1080),
+                Triple("third", 1920, 1080), Triple("low", 1280, 720))
+            val paths = mutableListOf<String>()
+            val failing = setOf("/first", "/second", "/third", "/low")
+            val http = http(rows, rows, emptyMap(), paths, failedMedia = failing)
+            val repository = ContentRepository(http)
+            if (!foreground) repository.streamLadder("101", preferredQuality = 1080)
+            assertThrows(IOException::class.java) {
+                openStream(http, repository, "101", 1080, { true },
+                    allowIdentityRecovery = foreground, requireFullHd = true) { true }
+            }
+            assertEquals(if (foreground) listOf("/first", "/second") else listOf("/first"),
+                paths.filter { it in failing })
+        }
+    }
+
     private fun box(type: String, bytes: ByteArray = byteArrayOf()): ByteArray =
         ByteBuffer.allocate(8 + bytes.size).putInt(8 + bytes.size).put(type.toByteArray()).put(bytes).array()
     private fun video(width: Int, height: Int): ByteArray {

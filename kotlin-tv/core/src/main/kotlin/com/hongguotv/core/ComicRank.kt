@@ -12,99 +12,103 @@ internal object ComicRank {
     fun parse(html: String, page: Int, board: RankBoard = RankBoard.COMIC): CatalogPage {
         try {
             val document = Jsoup.parse(html)
-            val updatedText =
-                runCatching {
-                        ContentRepository.extractRouter(html)
-                            .optJSONObject("loaderData")
-                            ?.optJSONObject(board.loader)
-                            ?.str("updatedText")
-                    }
-                    .getOrNull()
-                    .orEmpty()
-            for (tag in document.select("script[data-fn-name][data-fn-args]")) {
-                val name = tag.attr("data-fn-name")
-                if (name != "r" && name != "mergeLoaderData") continue
-                val args = JSONArray(tag.attr("data-fn-args"))
-                if (args.optString(0) != board.loader) continue
-                val raw =
-                    if (name == "r" && args.optString(1) == "content") args.opt(2)
-                    else if (name == "mergeLoaderData") {
-                        args
-                            .optJSONArray(1)
-                            ?.objects()
-                            ?.firstOrNull {
-                                it.str("key") == "content" && it.str("routerDataFnName") == "p"
-                            }
-                            ?.optJSONArray("routerDataFnArgs")
-                            ?.opt(0)
-                    } else null
-                val payload =
-                    when (raw) {
-                        is JSONObject -> raw
-                        is String -> JSONObject(raw)
-                        else -> continue
-                    }
-                if (!payload.optBoolean("isSuccess")) throw IOException("剧集榜单暂不可用")
-                val rows = payload.optJSONArray("rankList") ?: throw IOException("剧集榜单格式已变化")
-                val pagination =
-                    payload.optJSONObject("pagination") ?: throw IOException("剧集分页信息缺失")
-                val totalPages = pagination.optInt("totalPages", 0)
-                if (totalPages < 1 || pagination.optInt("pageNum", page) != page)
+            val route = runCatching {
+                ContentRepository.extractRouter(html).optJSONObject("loaderData")?.optJSONObject(board.loader)
+            }.getOrNull()
+            val updatedText = route?.str("updatedText").orEmpty()
+            val payload = streamedPayload(document, board) ?: route?.let {
+                val content = it.optJSONObject("content")?.takeIf { data -> data.has("rankList") }
+                if (content != null && (it.str("rankKey") != board.key || it.optInt("pageNum") != page))
                     throw IOException("剧集分页信息异常")
-                val positions = linkedMapOf<String, RankPosition>()
-                val items =
-                    rows
-                        .objects()
-                        .map { row ->
-                            val count =
-                                row.optInt(
-                                    "episodeCount",
-                                    row.optJSONArray("episodeVids")?.length() ?: 0,
-                                )
-                            val tags = row.optJSONArray("tags") ?: JSONArray()
-                            val id = row.str("seriesId").ifEmpty { row.str("id") }
-                            if (id !in positions)
-                                positions[id] =
-                                    RankPosition(
-                                        row.optInt("rank").takeIf { it > 0 },
-                                        row.str("heatText"),
-                                        listOf(
-                                                row.str("scoreText"),
-                                                row.str("favoriteText"),
-                                                row.str("likeText"),
-                                            )
-                                            .filter(String::isNotBlank)
-                                            .joinToString(" · "),
-                                    )
-                            Series(
-                                id,
-                                row.str("title"),
-                                cleanUrl(row.str("cover")),
-                                row.str("description"),
-                                if (count > 0) "全 $count 集" else row.str("heatText"),
-                                (0 until minOf(tags.length(), 5)).joinToString(" · ") {
-                                    tags.optString(it)
-                                },
+                content
+            } ?: return renderedPage(document, html, page, board)
+            if (!payload.optBoolean("isSuccess")) throw IOException("剧集榜单暂不可用")
+            val rows = payload.optJSONArray("rankList") ?: throw IOException("剧集榜单格式已变化")
+            val pagination =
+                payload.optJSONObject("pagination") ?: throw IOException("剧集分页信息缺失")
+            val totalPages = pagination.optInt("totalPages", 0)
+            if (totalPages < 1 || pagination.optInt("pageNum", page) != page)
+                throw IOException("剧集分页信息异常")
+            val positions = linkedMapOf<String, RankPosition>()
+            val items =
+                rows
+                    .objects()
+                    .filterNot { it.optBoolean("reservationOnly") }
+                    .map { row ->
+                        val count =
+                            row.optInt(
+                                "episodeCount",
+                                row.optJSONArray("episodeVids")?.length() ?: 0,
                             )
-                        }
-                        .filter { it.id.matches(Regex("[0-9]{1,30}")) && it.title.isNotBlank() }
-                        .distinctBy { it.id }
-                return CatalogPage(
-                    items,
-                    items.isNotEmpty() && page < minOf(totalPages, 100),
-                    ComicRanking(
-                        positions.filterKeys { id -> items.any { it.id == id } },
-                        minOf(totalPages, 100),
-                        updatedText,
-                    ),
-                )
-            }
-            return renderedPage(document, html, page, board)
+                        val tags = row.optJSONArray("tags") ?: JSONArray()
+                        val id = row.str("seriesId").ifEmpty { row.str("id") }
+                        if (id !in positions)
+                            positions[id] =
+                                RankPosition(
+                                    row.optInt("rank").takeIf { it > 0 },
+                                    row.str("heatText"),
+                                    listOf(
+                                            row.str("scoreText"),
+                                            row.str("favoriteText"),
+                                            row.str("likeText"),
+                                        )
+                                        .filter(String::isNotBlank)
+                                        .joinToString(" · "),
+                                )
+                        Series(
+                            id,
+                            row.str("title"),
+                            cleanUrl(row.str("cover")),
+                            row.str("description"),
+                            if (count > 0) "全 $count 集" else row.str("heatText"),
+                            (0 until minOf(tags.length(), 5)).joinToString(" · ") {
+                                tags.optString(it)
+                            },
+                        )
+                    }
+                    .filter { it.id.matches(Regex("[0-9]{1,30}")) && it.title.isNotBlank() }
+                    .distinctBy { it.id }
+            return CatalogPage(
+                items,
+                items.isNotEmpty() && page < minOf(totalPages, 100),
+                ComicRanking(
+                    positions.filterKeys { id -> items.any { it.id == id } },
+                    minOf(totalPages, 100),
+                    updatedText,
+                ),
+            )
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
             throw IOException("剧集榜单格式已变化", e)
         }
+    }
+
+    private fun streamedPayload(document: Document, board: RankBoard): JSONObject? {
+        for (tag in document.select("script[data-fn-name][data-fn-args]")) {
+            val name = tag.attr("data-fn-name")
+            if (name != "r" && name != "mergeLoaderData") continue
+            val args = JSONArray(tag.attr("data-fn-args"))
+            if (args.optString(0) != board.loader) continue
+            val raw =
+                if (name == "r" && args.optString(1) == "content") args.opt(2)
+                else if (name == "mergeLoaderData") {
+                    args
+                        .optJSONArray(1)
+                        ?.objects()
+                        ?.firstOrNull {
+                            it.str("key") == "content" && it.str("routerDataFnName") == "p"
+                        }
+                        ?.optJSONArray("routerDataFnArgs")
+                        ?.opt(0)
+                } else null
+            return when (raw) {
+                is JSONObject -> raw
+                is String -> JSONObject(raw)
+                else -> continue
+            }
+        }
+        return null
     }
 
     private fun renderedPage(

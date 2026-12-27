@@ -22,7 +22,8 @@ internal class RankingScreen(
     private val load: (RankBoard, ((RankSnapshot?, String?) -> Unit)) -> Unit,
 ) : LinearLayout(activity) {
     private val controls = mutableListOf<TextView>()
-    private val heading = label("热播排行榜", 25f)
+    private val compact = resources.configuration.screenWidthDp < 780
+    private val heading = label(state.board.title, if (compact) 19f else 25f)
     private val subtitle = label("", 12f, TvStyle.muted)
     private val body = LinearLayout(activity).apply { orientation = VERTICAL }
     private var filterButton: TextView
@@ -49,7 +50,10 @@ internal class RankingScreen(
             isFocusable = true
             isClickable = true
             gravity = Gravity.CENTER
-            setPadding(dp(15), dp(10), dp(15), dp(10))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            val inset = dp(if (compact) 4 else 15)
+            setPadding(inset, dp(10), inset, dp(10))
             minHeight = dp(42)
             fun paint() {
                 setTextColor(if (isSelected) TvStyle.accent else TvStyle.text)
@@ -70,7 +74,6 @@ internal class RankingScreen(
         val title = row().apply { setPadding(0, dp(8), 0, dp(8)) }
         heading.typeface = Typeface.DEFAULT_BOLD
         title.addView(heading, params(0).apply { weight = 1f })
-        title.addView(label("方向键选剧  ·  确定看详情  ·  长按更多", 12f, TvStyle.muted))
         addView(title)
         val bar = row()
         RankBoard.entries.forEach { board ->
@@ -91,28 +94,30 @@ internal class RankingScreen(
             bar.addView(
                 control,
                 params().apply {
-                    width = dp(92)
-                    rightMargin = dp(8)
+                    width = if (compact) 0 else dp(92)
+                    if (compact) weight = 1f
+                    rightMargin = dp(if (compact) 4 else 8)
                 },
             )
             controls += control
         }
-        bar.addView(View(activity), params(0, 1).apply { weight = 1f })
+        if (!compact) bar.addView(View(activity), params(0, 1).apply { weight = 1f })
         filterButton = button("筛选题材") { chooseTopic() }.apply { nextFocusUpId = nav[2].id }
         refreshButton = button("刷新") { maybeRefresh(state.board, force = true) }
             .apply { nextFocusUpId = nav[2].id }
-        bar.addView(filterButton, params(-2))
-        bar.addView(refreshButton, params(-2).apply { leftMargin = dp(8) })
+        val actions = if (compact) title else bar
+        if (compact) filterButton.maxWidth = dp(96)
+        actions.addView(filterButton, params(-2))
+        actions.addView(refreshButton, params(-2).apply { leftMargin = dp(8) })
         controls += filterButton
         controls += refreshButton
         controls.forEachIndexed { i, v ->
             v.nextFocusLeftId = controls.getOrNull(i - 1)?.id ?: v.id
             v.nextFocusRightId = controls.getOrNull(i + 1)?.id ?: v.id
         }
-        nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
         addView(bar)
         subtitle.setPadding(0, dp(9), 0, dp(9))
-        subtitle.maxLines = 2
+        subtitle.maxLines = 1
         addView(subtitle)
         addView(body, params(-1, 0).apply { weight = 1f })
         markControls()
@@ -122,7 +127,7 @@ internal class RankingScreen(
     private fun markControls() {
         RankBoard.entries.forEachIndexed { i, b ->
             controls[i].isSelected = state.board == b
-            controls[i].text = b.label + if (state.isRefreshing(b)) " …" else ""
+            controls[i].text = b.label + if (!compact && state.isRefreshing(b)) " …" else ""
             controls[i].setTextColor(if (state.board == b) TvStyle.accent else TvStyle.text)
             controls[i].background =
                 TvStyle.shape(
@@ -134,7 +139,8 @@ internal class RankingScreen(
                 )
         }
         refreshButton.text = if (state.isRefreshing(state.board)) "读取中…" else "刷新"
-        heading.text = "${state.board.label}热播榜"
+        heading.text = state.board.title
+        nav.forEach { it.nextFocusDownId = controls[state.board.ordinal].id }
     }
 
     fun start(force: Boolean, focusNav: Boolean) {
@@ -154,10 +160,7 @@ internal class RankingScreen(
         markControls()
         if (target == state.board) {
             refreshButton.text = "读取中…"
-            // 旧榜单继续展示（若有），render 会为静默续期补上状态提示。
             render()
-            if (state.snapshots[target] == null)
-                subtitle.text = "正在读取完整榜单，题材筛选将覆盖全部已返回作品…"
         }
         load(target) { snapshot, error ->
             state.endRefresh(target, snapshot)
@@ -171,15 +174,11 @@ internal class RankingScreen(
                 render()
                 if (state.snapshots[target] == null) {
                     body.removeAllViews()
-                    body.addView(
-                        label("暂时无法读取榜单，请按右上方刷新重试", 17f, TvStyle.muted).apply {
-                            setPadding(dp(16), dp(30), 0, 0)
-                        }
-                    )
+                    refreshButton.text = "重试"
                 }
                 subtitle.text =
                     if (state.snapshots[target] != null) "本次更新失败，保留上次榜单 · ${error.orEmpty()}"
-                    else "读取失败 · ${error.orEmpty()} · 按右上方刷新重试"
+                    else error?.takeIf(String::isNotBlank) ?: "榜单加载失败"
             }
         }
     }
@@ -193,7 +192,7 @@ internal class RankingScreen(
                 else "$it · ${snapshot.filtered(it).size} 部"
             }
         tools.chooseGrid(
-            "${state.board.label}热播榜 · 选择题材",
+            "${state.board.title} · 题材",
             labels,
             values.indexOf(state.topic),
             filterButton,
@@ -208,25 +207,21 @@ internal class RankingScreen(
         browser?.close()
         body.removeAllViews()
         val snapshot = state.snapshots[state.board]
-        filterButton.text = if (state.topic.isBlank()) "筛选题材" else "题材：${state.topic}"
+        filterButton.text = state.topic.ifBlank { "筛选题材" }
         filterButton.isEnabled = snapshot != null
         val all = snapshot?.filtered(state.topic).orEmpty()
-        subtitle.text =
-            snapshot?.let {
-                "${it.ranking.updatedText.ifBlank { "来源：红果官网热播榜" }}  ·  ${it.items.size} 部${if(state.topic.isNotEmpty()) "  ·  ${state.topic} ${all.size} 部（保留原榜名次）" else "  ·  筛选覆盖本榜全部作品"}"
-            } ?: "选择榜单，发现下一部好剧"
+        subtitle.text = snapshot?.let {
+            listOf(it.ranking.updatedText.substringBefore('·'), "${all.size} 部")
+                .filter(String::isNotBlank).joinToString(" · ")
+        }.orEmpty()
         // 静默续期：旧榜单继续展示，只在状态行末尾提示后台更新。
         if (snapshot != null && state.isRefreshing(state.board))
             subtitle.text = subtitle.text.toString() + "  ·  正在后台更新…"
         if (all.isEmpty()) {
             browser = null
-            body.addView(
-                label(
-                    if (snapshot == null) "正在准备榜单，请稍候…" else "本榜暂无符合条件的作品，可切换题材",
-                    17f,
-                    TvStyle.muted,
-                )
-            )
+            if (snapshot == null) {
+                body.addView(ProgressBar(activity), params(dp(42), dp(42)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            } else body.addView(label("暂无作品", 17f, TvStyle.muted))
             controls.forEach { it.nextFocusDownId = it.id }
             return
         }

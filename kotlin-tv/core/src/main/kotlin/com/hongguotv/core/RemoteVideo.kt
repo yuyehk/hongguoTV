@@ -11,6 +11,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
+class VideoRangeHttpException(val status: Int) :
+    IOException("视频服务器不支持分段读取（HTTP ${status}）")
+
 /** One playback stream. No listening socket or local HTTP service. */
 class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closeable {
     @Volatile private var closed = false
@@ -23,6 +26,11 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
 
     private lateinit var prepared: MediaCrypto.Prepared
     @Volatile private var prefix = byteArrayOf()
+
+    private fun ensureOpen() {
+        RequestScope.ensureActive()
+        if (closed) throw IOException("播放请求已取消")
+    }
 
     private fun newCall(start: Long, end: Long): Call {
         if (closed) throw IOException("播放请求已取消")
@@ -44,7 +52,7 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
     }
 
     private fun rangeSize(response: Response, start: Long, end: Long): Pair<Int, Long> {
-        if (response.code != 206) throw IOException("视频服务器不支持分段读取（HTTP ${response.code}）")
+        if (response.code != 206) throw VideoRangeHttpException(response.code)
         val match =
             Regex("bytes (\\d+)-(\\d+)/(\\d+)")
                 .matchEntire(response.header("Content-Range").orEmpty())
@@ -155,19 +163,24 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
     @Synchronized
     fun prepare(initialBytes: Int = 256 * 1024): RemoteVideo {
         require(initialBytes in 16 * 1024..256 * 1024)
+        ensureOpen()
         if (::prepared.isInitialized) return this
         val first =
             if (initialBytes < 256 * 1024) indexPrefix(initialBytes) else range(0, 256 * 1024 - 1)
         total = first.total
-        prefix = first.bytes
         val end = MediaCrypto.headerEnd(first.bytes, total)
         val header =
             if (end > first.bytes.size)
                 first.bytes + range(first.bytes.size.toLong(), end - 1L).bytes
             else first.bytes.copyOf(end)
-        if (header.size > prefix.size) prefix = header
-        prepared = MediaCrypto.prepare(header, info.key)
-        if (prepared.samples.any { it.end > total }) throw IOException("视频样本超出资源大小")
+        val ready = MediaCrypto.prepare(header, info.key)
+        if (ready.samples.any { it.end > total }) throw IOException("视频样本超出资源大小")
+        // Do not publish incomplete/cancelled requests to a subsequent prefetch owner.
+        synchronized(calls) {
+            ensureOpen()
+            prepared = ready
+            prefix = if (header.size > first.bytes.size) header else first.bytes
+        }
         return this
     }
 
@@ -177,7 +190,14 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
         require(bytes in 256 * 1024..4 * 1024 * 1024)
         prepare()
         val size = minOf(total, bytes.toLong()).toInt()
-        if (prefix.size < size) prefix = prefix + range(prefix.size.toLong(), size - 1L).bytes
+        val cached = prefix
+        if (cached.size < size) {
+            val extended = cached + range(cached.size.toLong(), size - 1L).bytes
+            synchronized(calls) {
+                ensureOpen()
+                prefix = extended
+            }
+        }
         return this
     }
 
@@ -212,6 +232,7 @@ class RemoteVideo(private val http: OkHttpClient, val info: StreamInfo) : Closea
     override fun close() {
         synchronized(calls) {
             closed = true
+            prefix = byteArrayOf()
             calls.toList().forEach { it.cancel() }
             calls.clear()
         }

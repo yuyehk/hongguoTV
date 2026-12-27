@@ -9,6 +9,7 @@ import android.text.InputType
 import android.widget.EditText
 import android.widget.Toast
 import com.hongguotv.core.ContentRepository
+import com.hongguotv.core.NetworkProtocol
 import com.hongguotv.core.LibraryBackup
 import com.hongguotv.core.Series
 import com.hongguotv.core.RequestScope
@@ -113,6 +114,7 @@ class FeatureTools(
         choose("实用工具", listOf(
             if (series == null) "按剧片头片尾 / 收藏分组" else "当前剧 · ${series.title}",
             "收藏分组", "备份与恢复", "遥控器快捷键", "本机观看统计", "内容接口诊断", "显示外观", "随机推荐", "自定义片源（${sources.store.sources().size}）", "电视桌面续播", "清理缓存", "检查应用更新", "更新检查记录",
+            "网络协议 · ${preferences.networkProtocol.label}",
         ) + if (onSeasonUpdates != null) listOf("追剧 · 下一季") else emptyList()) { index -> when (index) {
             0 -> if (series != null) showSeries(series) else chooseSeries()
             1 -> groupsMenu()
@@ -127,8 +129,17 @@ class FeatureTools(
             10 -> { close(); onCacheManage?.invoke() }
             11 -> { close(); onAppUpdate() }
             12 -> info("更新检查记录", updateDiagnostics())
-            13 -> { close(); onSeasonUpdates?.invoke() }
+            13 -> networkProtocolMenu()
+            14 -> { close(); onSeasonUpdates?.invoke() }
         } }
+    }
+    private fun networkProtocolMenu() {
+        val modes = NetworkProtocol.entries
+        open(AlertDialog.Builder(activity).setTitle("网络协议")
+            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), preferences.networkProtocol.ordinal) { dialog, index ->
+                preferences.networkProtocol = modes[index]
+                dialog.dismiss()
+            }.setNegativeButton("取消", null).create())
     }
     private fun chooseSeries() {
         val rows = (library.history().map { it.series } + library.favorites()).distinctBy { it.id }.take(200)

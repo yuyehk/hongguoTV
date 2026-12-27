@@ -21,6 +21,7 @@ class VideoDataSource(
     private var reader: java.io.InputStream? = null
     private var rangeRemaining = 0
     private var rangeDeadline = 0L
+    private var resumedShortRead = false
     private var opened = false
     private var uri: Uri? = null
 
@@ -28,6 +29,7 @@ class VideoDataSource(
         reader?.close()
         reader = null
         rangeRemaining = 0
+        resumedShortRead = false
         transferInitializing(spec)
         uri = spec.uri
         position = spec.position
@@ -41,7 +43,19 @@ class VideoDataSource(
     }
 
     override fun read(target: ByteArray, targetOffset: Int, length: Int): Int = try {
-        readChunk(target, targetOffset, length)
+        try {
+            readChunk(target, targetOffset, length)
+        } catch (problem: java.io.IOException) {
+            // An interrupted HTTP body is not the end of the episode. Resume once from the
+            // first undelivered byte. The next range must still match the original total.
+            if (resumedShortRead || reader == null || remaining <= 0 || Thread.currentThread().isInterrupted ||
+                (problem !is java.io.EOFException && problem !is java.net.ProtocolException)) throw problem
+            resumedShortRead = true
+            val stale = reader
+            reader = null
+            stale?.close()
+            readChunk(target, targetOffset, length)
+        }
     } catch(problem: java.io.IOException) {
         onReadFailure(problem)
         throw problem

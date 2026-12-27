@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.buildForApp
+
 // 封面加载协调：在列表界面中加载并展示图片。
 
 import android.app.ActivityManager
@@ -81,7 +83,7 @@ class ArtworkLoader(context: Context) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
-            .build()
+            .buildForApp()
     private val workers =
         Executors.newFixedThreadPool(if (lowRam) 1 else 2) { runnable ->
             Thread(runnable, "hongguotv-artwork").apply { priority = Thread.NORM_PRIORITY - 1 }

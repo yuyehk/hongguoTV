@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package com.hongguotv.nativeapp
 
+import com.hongguotv.core.NetworkEgress
+import com.hongguotv.core.NetworkProtocol
+
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,6 +68,13 @@ class FeaturePreferences(context: Context) {
     private fun json(key: String) = runCatching { JSONObject(string(key, "{}")) }.getOrElse { JSONObject() }
     private fun validId(value: String) = value.isNotBlank() && value.length <= 128 && value.none(Char::isISOControl)
 
+    // This is a property of the local network. It is deliberately excluded from portable backups.
+    var networkProtocol: NetworkProtocol
+        get() = NetworkProtocol.entries.firstOrNull { it.name == string("networkProtocol") } ?: NetworkProtocol.AUTO
+        set(value) {
+            prefs.edit().putString("networkProtocol", value.name).apply()
+            NetworkEgress.select(value)
+        }
     var seekStepSeconds: Int
         get() = FeaturePolicy.seekStep(int("seekStep", 10))
         set(value) { prefs.edit().putInt("seekStep", FeaturePolicy.seekStep(value)).apply() }

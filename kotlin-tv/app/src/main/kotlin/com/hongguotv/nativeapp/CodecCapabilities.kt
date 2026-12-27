@@ -42,6 +42,8 @@ object CodecCapabilities {
         }
 
     fun supports(codec: String, width: Int?, height: Int?): Boolean {
+        // Metadata may claim H.265 even when the actual sample entry is ByteVC2.
+        if (codec.equals("bvc2", ignoreCase = true) || codec.equals("bytevc2", ignoreCase = true)) return false
         if (lessons.fails(codec, width, height)) return false
         val type = mime(codec) ?: return true
         if (width == null || height == null || width <= 0 || height <= 0) return true

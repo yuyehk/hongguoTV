@@ -11,6 +11,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RankBrowserTest {
+    @Test fun newDramaUsesPublicBoardWithoutRenumberingSavedTabs() {
+        assertEquals(listOf("综合", "真人剧", "漫剧", "AI 剧", "新剧"), RankBoard.entries.map { it.label })
+        val board = RankBoard.entries.last()
+        assertEquals("new-drama", board.route)
+        assertEquals("rank_new-drama/page", board.loader)
+        assertEquals("hongguo-new", board.key)
+        assertThrows(IOException::class.java) { ComicRank.parse(page(RankBoard.ALL, 1), 1, board) }
+    }
+
+    @Test fun embeddedNewBoardKeepsRealRanksAndSkipsReservationOnlyTitles() {
+        val board = RankBoard.entries.single { it.label == "新剧" }
+        val html = """<script>_ROUTER_DATA={"loaderData":{"rank_new-drama/page":{
+            "rankKey":"hongguo-new","pageNum":1,"updatedText":"今日已更新",
+            "content":{"isSuccess":true,"pagination":{"pageNum":1,"totalPages":5},"rankList":[
+                {"seriesId":"100","title":"已上线","rank":1,"episodeCount":12,"tags":["家庭"]},
+                {"seriesId":"101","title":"预告","rank":2,"reservationOnly":true},
+                {"seriesId":"102","title":"新作","rank":3,"episodeCount":15,"tags":["喜剧"]}
+            ]}}}};</script>"""
+        val first = ComicRank.parse(html, 1, board)
+        assertEquals(listOf("100", "102"), first.items.map { it.id })
+        val meta = checkNotNull(first.ranking)
+        assertEquals(3, meta.positions.getValue("102").rank)
+        assertEquals(5, meta.totalPages)
+        assertTrue(first.hasMore)
+        assertEquals("今日已更新", meta.updatedText)
+        assertThrows(IOException::class.java) { ComicRank.parse(html, 2, board) }
+        assertThrows(IOException::class.java) { ComicRank.parse(html.replace("hongguo-new", "hongguo"), 1, board) }
+    }
+
     private fun page(board: RankBoard, p: Int, total: Int = 2): String {
         val row =
             JSONObject()
