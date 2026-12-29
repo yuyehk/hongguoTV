@@ -9,7 +9,7 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.app-updates" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/app_update_paths"/>
         </provider>
-        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|uiMode" android:launchMode="singleTop">
+        <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="fullUser" android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|uiMode" android:launchMode="singleTop">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter>
@@ -19,6 +19,6 @@
                 <data android:scheme="hongguotv" android:host="series"/>
             </intent-filter>
         </activity>
-        <activity android:name=".SourcePlaybackActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|uiMode"/>
+        <activity android:name=".SourcePlaybackActivity" android:exported="false" android:screenOrientation="fullUser" android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"/>
     </application>
 </manifest>

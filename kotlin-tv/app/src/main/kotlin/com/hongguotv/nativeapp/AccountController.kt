@@ -447,10 +447,12 @@ class AccountController internal constructor(private val activity: Activity, pri
     fun progress(id: String): CloudProgress? =
         if (credentials != null && sessionVerified) history.firstOrNull { it.series.id == id } else null
 
-    private fun showDialog(builder: AlertDialog.Builder) {
+    private fun showDialog(builder: AlertDialog.Builder) = showDialog(builder.create())
+
+    private fun showDialog(next: AlertDialog) {
         dialog?.dismiss()
-        dialog = builder.create()
-        dialog?.show()
+        dialog = next
+        next.show()
     }
 
     fun show() {
@@ -592,38 +594,9 @@ class AccountController internal constructor(private val activity: Activity, pri
                     toast("登录二维码无法显示，请重试")
                     return@task
                 }
-                val size = (300 * activity.resources.displayMetrics.density).toInt()
-                val image =
-                    android.widget.ImageView(activity).apply {
-                        setImageBitmap(bitmap)
-                        adjustViewBounds = true
-                        setBackgroundColor(android.graphics.Color.WHITE)
-                        layoutParams =
-                            android.widget.LinearLayout.LayoutParams(size, size).apply {
-                                gravity = android.view.Gravity.CENTER_HORIZONTAL
-                            }
-                    }
-                val panel =
-                    android.widget.LinearLayout(activity).apply {
-                        orientation = android.widget.LinearLayout.VERTICAL
-                        setPadding(24, 16, 24, 16)
-                        addView(image)
-                        addView(
-                            android.widget.TextView(activity).apply {
-                                text = "用手机红果 App：我的 → 右上角菜单 → 扫一扫\n扫码后请在手机确认登录"
-                                textSize = 18f
-                                gravity = android.view.Gravity.CENTER
-                                setPadding(0, 12, 0, 0)
-                            }
-                        )
-                    }
-                showDialog(
-                    AlertDialog.Builder(activity)
-                        .setTitle("红果官方扫码登录")
-                        .setView(panel)
-                        .setNegativeButton("取消", null)
-                )
-                val current = dialog ?: return@task
+                val current = AlertDialog.Builder(activity).create()
+                current.setView(LoginQrPanel(activity, bitmap, current::cancel))
+                showDialog(current)
                 val token = generation
                 val deadline =
                     android.os.SystemClock.elapsedRealtime() + qr.expiresIn.coerceIn(1, 300) * 1000L

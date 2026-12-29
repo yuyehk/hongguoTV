@@ -3,6 +3,7 @@ package com.hongguotv.nativeapp
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
@@ -10,7 +11,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -32,6 +32,7 @@ class SourcePlaybackActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val sleep = SleepTimer(SystemClock::elapsedRealtime)
     private lateinit var view: PlayerView
+    private var touchHold: TouchHoldSpeed? = null
     private lateinit var label: TextView
     private var player: ExoPlayer? = null
     private var url = ""
@@ -68,6 +69,7 @@ class SourcePlaybackActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        configurePlaybackWindow()
         url = state?.getString("url") ?: intent.getStringExtra("url").orEmpty()
         if (!SourceMediaPolicy.valid(url)) { finish(); return }
         title = (state?.getString("title") ?: intent.getStringExtra("title")).orEmpty().take(200).ifBlank { "片源播放" }
@@ -77,11 +79,13 @@ class SourcePlaybackActivity : Activity() {
             ?: prefs.getLong("position-" + SourceMediaPolicy.key(url), 0)).coerceAtLeast(0)
         autoplay = state?.getBoolean("autoplay") ?: true
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        root.avoidDisplayCutout()
         view = PlayerView(this).apply {
             useController = true; controllerShowTimeoutMs = 4500
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING); setKeepContentOnPlayerReset(true)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
+        touchHold = TouchHoldSpeed(view) { foreground && !transitioning && !sleepStopped }
         root.addView(view, FrameLayout.LayoutParams(-1, -1))
         label = TextView(this).apply {
             text = title; textSize = 16f; setTextColor(Color.WHITE)
@@ -89,7 +93,6 @@ class SourcePlaybackActivity : Activity() {
             isFocusable = true; setOnClickListener { menu() }; contentDescription = "播放菜单"
         }
         root.addView(label, FrameLayout.LayoutParams(-1, -2, Gravity.TOP)); setContentView(root)
-        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
         mediaSession = TvMediaSession(this, ::requestSourcePlay, { if (foreground) player?.pause() },
             { if (foreground) player?.seekTo(it.coerceAtLeast(0)) }, { if (foreground) changeEpisode(it) }, { if (foreground) finish() })
     }
@@ -199,6 +202,7 @@ class SourcePlaybackActivity : Activity() {
         mediaSession?.update(title, episodeIndex, p.duration.coerceAtLeast(0), p.currentPosition.coerceAtLeast(0), p.playbackParameters.speed, state, hasEpisode(-1), hasEpisode(1))
     }
     private fun releasePlayer() {
+        touchHold?.cancel()
         handler.removeCallbacks(tick); save(); view.player = null; player?.release(); player = null
         mediaSession?.deactivate(); window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -246,7 +250,19 @@ class SourcePlaybackActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
     override fun onResume() { super.onResume(); foreground = true; if (::view.isInitialized) { startPlayer(); handler.removeCallbacks(tick); handler.post(tick) } }
-    override fun onPause() { foreground = false; autoplay = false; handler.removeCallbacks(tick); player?.pause(); mediaSession?.deactivate(); save(); sleep.cancel(); super.onPause() }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        touchHold?.cancel()
+    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) touchHold?.cancel()
+    }
+    override fun onPause() {
+        touchHold?.cancel()
+        foreground = false; autoplay = false; handler.removeCallbacks(tick); player?.pause()
+        mediaSession?.deactivate(); save(); sleep.cancel(); super.onPause()
+    }
     override fun onStop() { if (::view.isInitialized) releasePlayer(); super.onStop() }
     override fun onSaveInstanceState(outState: Bundle) {
         save(); outState.putLong("position", position); outState.putBoolean("autoplay", autoplay)

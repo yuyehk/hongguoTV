@@ -132,12 +132,14 @@ class MainActivity : Activity() {
     private var favoriteGroup: String? = null
     private var pendingSeriesLink: String? = null
     private var lastPlaybackTick = 0L
+    private var touchHold: TouchHoldSpeed? = null
     private var heldPlayer: ExoPlayer? = null
     private var heldSpeed = 1f
     private var holdFired = false
     private val startHoldSpeed = Runnable {
         val p = player
         if (foreground && screen == "player" && !panel && episodePanel == null && p?.isPlaying == true) {
+            touchHold?.cancel()
             holdFired = true
             heldPlayer = p
             heldSpeed = p.playbackParameters.speed
@@ -419,10 +421,7 @@ class MainActivity : Activity() {
         val savedId = identity.getString("device_id", null)
         val deviceId = savedId?.takeIf(DeviceIdentity::isValid) ?: DeviceIdentity.create().also { identity.edit().putString("device_id", it).apply() }
         DeviceIdentity.use(deviceId)
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        configurePlaybackWindow()
         librarySources = LibrarySources(this)
         library = Library(this)
         appUpdater = AppUpdateController(this)
@@ -451,6 +450,12 @@ class MainActivity : Activity() {
         artwork = ArtworkLoader(this)
         tvTools = TvTools(this)
         root = FrameLayout(this).apply { setBackgroundColor(bg) }
+        root.avoidDisplayCutout()
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (screen == "player" && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) {
+                resizePlayback(right - left, bottom - top)
+            }
+        }
         setContentView(root)
         appearance = AppearanceController(this, ::appearanceChanged, ::chooseAppearanceImage)
         backupController = CompleteBackupController(this, library, featureTools.preferences, appearance) {
@@ -2459,15 +2464,18 @@ class MainActivity : Activity() {
         scroll.addView(content)
         body.addView(scroll, lp(-1, 0).apply { weight = 1f })
         val hero = row()
+        val compact = widthDp() < 600
         hero.gravity = Gravity.TOP
         hero.setPadding(0, dp(12), 0, dp(12))
         val image = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        hero.addView(image, lp(dp(123), dp(174)).apply { rightMargin = dp(24) })
+        hero.addView(image, lp(dp(if (compact) 84 else 123), dp(if (compact) 120 else 174)).apply {
+            rightMargin = dp(if (compact) 12 else 24)
+        })
         loadCover(image, data.series.cover)
         val info = column()
         hero.addView(info, lp(0, -2).apply { weight = 1f })
         info.addView(
-            text(data.series.title, 26f).apply {
+            text(data.series.title, if (compact) 20f else 26f).apply {
                 setTypeface(null, Typeface.BOLD)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -2486,9 +2494,19 @@ class MainActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
             }
         info.addView(synopsis)
+        content.addView(hero)
+        // On narrow windows the actions use the full row below the cover.
+        fun addDetailRow(buttons: LinearLayout, parent: LinearLayout) {
+            if (compact) {
+                content.addView(HorizontalScrollView(this).apply {
+                    isFocusable = false
+                    addView(buttons, FrameLayout.LayoutParams(-2, -2))
+                }, lp(-1, -2))
+            } else parent.addView(buttons)
+        }
         val actions = row()
         actions.setPadding(0, dp(12), 0, 0)
-        info.addView(actions)
+        addDetailRow(actions, info)
         val progress = library.progress(data.series.id)
         val resumeIndex =
             progress?.let { data.episodes.indexOf(it.episodeId).takeIf { n -> n >= 0 } } ?: 0
@@ -2515,7 +2533,7 @@ class MainActivity : Activity() {
         detailComments =
             addButton(actions, "评论 · 第 ${episodeIndex+1} 集") { social.showComments(detailComments) }
         val secondary = row().apply { setPadding(0, dp(8), 0, 0) }
-        info.addView(secondary)
+        addDetailRow(secondary, info)
         accountFavoriteButton =
             addButton(secondary, cloudAccount.favoriteActionLabel(data.series.id)) {
                 accountFavoriteAction(data.series, accountFavoriteButton)
@@ -2544,7 +2562,6 @@ class MainActivity : Activity() {
                 scroll.post { scroll.scrollTo(0, previousScroll) }
             }
         val seriesTools = addButton(secondary, "本剧工具") { featureTools.showSeries(data.series) }
-        content.addView(hero)
         val groupRow = row()
         groupRow.setPadding(0, dp(3), 0, dp(5))
         val maxGroup = data.episodes.lastIndex / 20
@@ -2561,7 +2578,7 @@ class MainActivity : Activity() {
                     isFocusable = group > 0
                     alpha = if (group > 0) 1f else .4f
                 }
-        groupRow.addView(
+        if (!compact) groupRow.addView(
             text("第 ${group*20+1}—${minOf((group+1)*20,data.episodes.size)} 集", 16f).apply {
                 gravity = Gravity.CENTER
             },
@@ -2587,14 +2604,12 @@ class MainActivity : Activity() {
                     showDetail(true)
                 }
             }
-        content.addView(groupRow)
-        content.addView(
-            text("橙色为当前集 · 上次为本机续播位置 · 方向键选择，确定播放", 12f, muted).apply { setPadding(0, 0, 0, dp(6)) }
-        )
+        addDetailRow(groupRow, content)
+        val columns = if (compact) (widthDp() / 60).toInt().coerceIn(2, 5) else 10
         val episodes = mutableListOf<View>()
         (group * 20 until minOf((group + 1) * 20, data.episodes.size))
             .toList()
-            .chunked(10)
+            .chunked(columns)
             .forEach { numbers ->
                 val line = row()
                 numbers.forEach { index ->
@@ -2629,7 +2644,7 @@ class MainActivity : Activity() {
                     )
                     episodes += item
                 }
-                repeat(10 - numbers.size) {
+                repeat(columns - numbers.size) {
                     line.addView(
                         Space(this),
                         lp(0, dp(42)).apply {
@@ -2641,11 +2656,11 @@ class MainActivity : Activity() {
                 content.addView(line, lp(-1, dp(49)))
             }
         episodes.forEachIndexed { i, v ->
-            v.nextFocusLeftId = if (i % 10 == 0) v.id else episodes[i - 1].id
+            v.nextFocusLeftId = if (i % columns == 0) v.id else episodes[i - 1].id
             v.nextFocusRightId =
-                if (i % 10 == 9 || i == episodes.lastIndex) v.id else episodes[i + 1].id
-            if (i >= 10) v.nextFocusUpId = episodes[i - 10].id
-            v.nextFocusDownId = if (i + 10 < episodes.size) episodes[i + 10].id else v.id
+                if (i % columns == columns - 1 || i == episodes.lastIndex) v.id else episodes[i + 1].id
+            v.nextFocusUpId = episodes.getOrNull(i - columns)?.id ?: jump.id
+            v.nextFocusDownId = episodes.getOrNull(i + columns)?.id ?: v.id
         }
         val primary = listOf(play, detailComments)
         play.setTextColor(accent)
@@ -2665,7 +2680,6 @@ class MainActivity : Activity() {
             v.nextFocusRightId = secondaryActions.getOrNull(i + 1)?.id ?: v.id
             v.nextFocusDownId = jump.id
         }
-        episodes.take(10).forEach { it.nextFocusUpId = jump.id }
         lateinit var section: RelatedWorksView
         var relatedPage: RelatedWorksPage? = null
         fun loadRelated(page: Int = 1, force: Boolean = false) {
@@ -2685,7 +2699,7 @@ class MainActivity : Activity() {
         section =
             RelatedWorksView(
                 this,
-                episodes,
+                episodes.takeLast(columns),
                 ::loadCover,
                 cloudAccount::reservationLabel,
                 { related, anchor ->
@@ -2800,15 +2814,16 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            touchHold = TouchHoldSpeed(view) {
+                foreground && screen == "player" && !playError && !sleepStopped &&
+                    heldPlayer == null && episodePanel == null && speedDialog == null
+            }
             playerView=view; root.addView(view,FrameLayout.LayoutParams(-1,-1)); social.attach(root)
-            hud=column().apply { setPadding(dp(widthDp()*.05f),dp(20),dp(widthDp()*.05f),(resources.displayMetrics.heightPixels*.05f).toInt()); background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,11,15,21))) }
+            hud=column().apply { background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(Color.TRANSPARENT,Color.argb(240,11,15,21))) }
+            resizePlayback(root.width, root.height)
             playbackTitle=text("",23f,Color.WHITE).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END; setTypeface(null,Typeface.BOLD) }; hud.addView(playbackTitle)
             playbackText=text("",15f,Color.LTGRAY).apply { setPadding(0,dp(10),0,dp(9)) }; hud.addView(playbackText)
             progressBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=1000; progressTintList=android.content.res.ColorStateList.valueOf(accent); progressBackgroundTintList=android.content.res.ColorStateList.valueOf(surface) }; hud.addView(progressBar,lp(-1,dp(4)))
-            val playbackHint = if (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION)
-                "确认 暂停/播放    左右 快退/快进    ↓ 选集    ↑ 更多    返回 收起 / 退出"
-            else "点按画面打开菜单 · 再点画面或「收起」关闭 · 菜单可左右滑动"
-            hud.addView(text(playbackHint,13f,Color.LTGRAY).apply { setPadding(0,dp(12),0,0) })
             controls=column().apply { setPadding(0,dp(12),0,0); visibility=View.GONE }; hud.addView(controls)
             root.addView(ScrollView(this).apply { isVerticalScrollBarEnabled=false; addView(hud) },FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
             playbackStatus = PlaybackCornerStatus(this, root)
@@ -3353,8 +3368,7 @@ class MainActivity : Activity() {
             if (incompatibleSkips.count >= 5) "已连续跳过5集，自动跳过已停止；可手动选择其他集。"
             else "电视不支持当前视频编码，可尝试更低清晰度或跳过这集。"
         } else "播放失败，可重试或切换清晰度。"
-        val actions = row()
-        controls.addView(actions)
+        val actions = playbackControlRow()
         addButton(actions, "立即重试") { playEpisode(episodeIndex, retryPosition, retryAutoplay) }
             .requestFocus()
         nextLowerQuality(if (attemptedQuality > 0) attemptedQuality else library.maxQuality)?.let {
@@ -3863,6 +3877,7 @@ class MainActivity : Activity() {
         playerBackPress = null
         stallGuard.suspendObservation()
         restoreHoldSpeed()
+        touchHold = null
         social.reset()
         discardPendingPrepared()
         cancelRecovery(); cancelPrefetch(); mediaSession.deactivate(); tvTools.close()
@@ -4073,15 +4088,19 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    private fun resizePlayback(width: Int, height: Int) {
+        if (width <= 0 || height <= 0 || !::hud.isInitialized) return
+        hud.setPadding(width / 20, dp(20), width / 20, height / 20)
+        episodePanel?.resize(width, height)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (!library.isLoaded) return
+        touchHold?.cancel()
+        // PlayerView follows the actual window bounds. Reopening the episode here would
+        // invalidate in-flight resolution, the queued next item and the open picker.
+        if (screen == "player" || !::library.isInitialized || !library.isLoaded) return
         when (screen) {
-            "player" -> {
-                val position = currentPosition()
-                val autoplay = playbackIntent() && !pausedForLifecycle
-                playEpisode(episodeIndex, position, autoplay)
-            }
             "detail" -> if (detail != null) showDetail(false)
             else -> showCatalog()
         }
@@ -4094,7 +4113,7 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) main.post { showPendingAppUpdate() }
+        if (hasFocus) main.post { showPendingAppUpdate() } else touchHold?.cancel()
     }
 
     private fun canPromptAppUpdate() =
@@ -4197,6 +4216,7 @@ class MainActivity : Activity() {
     }
 
     private fun restoreHoldSpeed() {
+        touchHold?.cancel()
         main.removeCallbacks(startHoldSpeed)
         heldPlayer?.let { held -> if (held === player) held.setPlaybackSpeed(heldSpeed) }
         heldPlayer = null

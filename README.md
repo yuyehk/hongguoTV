@@ -1,10 +1,16 @@
 # 红果 TV · Android 14 定制版
 
-当前源码版本：**0.11.11-android14-transitions**（versionCode 25）。面向小米电视 S85 Mini LED / Android 14，源码位于 [`kotlin-tv/`](kotlin-tv/)。安装包以实际交付的签名包为准。
+适用于小米电视 S85、Android 手机和平板。源码位于 [`kotlin-tv/`](kotlin-tv/)，版本号见 [应用构建配置](kotlin-tv/app/build.gradle.kts)。
 
-[下载 Releases](https://github.com/yuyehk/hongguoTV/releases) · [Actions 打包记录](https://github.com/yuyehk/hongguoTV/actions/workflows/android-release.yml)
+[下载最新版](https://github.com/yuyehk/hongguoTV/releases/latest) · [Actions 打包记录](https://github.com/yuyehk/hongguoTV/actions/workflows/android-release.yml)
 
-## 本版本功能
+## v0.11.28 触屏与旋转
+
+- 播放时长按画面切到 2 倍速，松手恢复之前的倍速。轻点画面打开或收起菜单。遥控器长按右键仍使用原来的设置。
+- 开启系统自动旋转后，竖拿手机即可竖屏看剧。转屏保留播放进度、暂停状态和待播的下一集。普通电视保持横屏。
+- 登录二维码随窗口大小调整，转屏时可继续扫同一张码。
+
+## v0.11.11 功能记录
 
 - 原生取流返回空响应时，当前播放页自动切到内嵌官网播放器，继续播放同一集。方向键移动光标，确认键点击，返回键回到红果 TV 原生页面。
 

@@ -64,17 +64,22 @@ class EpisodePanel(
         dialog.setOnDismissListener { closed() }
         render()
         dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawableResource(android.R.color.transparent)
-            setGravity(Gravity.END or Gravity.CENTER_VERTICAL)
-            attributes =
-                attributes.apply {
-                    x = (activity.resources.displayMetrics.widthPixels * .05f).toInt()
-                }
-            setLayout(
-                minOf(dp(520), (activity.resources.displayMetrics.widthPixels * .8f).toInt()),
-                (activity.resources.displayMetrics.heightPixels * .9f).toInt(),
-            )
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        val host = activity.findViewById<View>(android.R.id.content)
+        val display = activity.resources.displayMetrics
+        resize(host.width.takeIf { it > 0 } ?: display.widthPixels,
+            host.height.takeIf { it > 0 } ?: display.heightPixels)
+    }
+
+    internal fun resize(widthPx: Int, heightPx: Int) {
+        if (!dialog.isShowing || widthPx <= 0 || heightPx <= 0) return
+        val window = dialog.window ?: return
+        val narrow = widthPx < dp(600)
+        window.attributes = window.attributes.apply {
+            gravity = if (narrow) Gravity.CENTER else Gravity.END or Gravity.CENTER_VERTICAL
+            x = if (narrow) 0 else widthPx / 20
+            width = minOf(dp(520), if (narrow) widthPx - widthPx / 16 else widthPx * 4 / 5)
+            height = heightPx * 9 / 10
         }
     }
 

@@ -12,8 +12,8 @@ android {
         minSdk = 23
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 41
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.11.27-android14-transitions"
+        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 42
+        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.11.28-android14-transitions"
     }
     buildFeatures { buildConfig = true }
     testOptions {
