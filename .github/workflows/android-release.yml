@@ -1,8 +1,8 @@
-name: Android APK build and release
+name: Android v0.11.29 regression tests
 
 on:
   push:
-    branches: [main, 'codex/release-*']
+    branches: ['codex/verify-v0.11.29']
     paths: ['kotlin-tv/**', 'tools/ci_release.py', 'tools/prefetch_robolectric.py', 'tests/test_ci_release.py', '.github/workflows/android-release.yml', '.release/**']
   workflow_dispatch:
 
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/verify-v0.11.29'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -49,125 +49,9 @@ jobs:
         with:
           path: /home/runner/.m2/repository/org/robolectric/android-all-instrumented
           key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
-      - name: Unit tests, lint and unsigned minified Release
+      - name: Check playback controls, account storage, artwork and search
         env:
           HONGGUOTV_CENTRAL_MIRROR: '1'
           HONGGUOTV_UNSIGNED_RELEASE: '1'
           HONGGUOTV_TEST_MAVEN_CACHE: /home/runner/.m2/repository
-        run: ./kotlin-tv/gradlew -p kotlin-tv --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
-      - name: Verify build output
-        run: python3 tools/ci_release.py summarize
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: android14-release-unsigned
-          retention-days: 14
-          path: |
-            kotlin-tv/app/build/outputs/apk/release/*unsigned.apk
-            release-output/build-verification.json
-            kotlin-tv/core/build/reports/tests/test/
-            kotlin-tv/app/build/reports/tests/testDebugUnitTest/
-            kotlin-tv/app/build/reports/lint-results-debug.*
-
-  publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/release-')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
-        with:
-          packages: platform-tools
-      - run: sdkmanager 'build-tools;36.0.0'
-      - name: Validate signed payload and successful source build
-        run: |
-          set -euo pipefail
-          python3 tools/ci_release.py payload
-      - name: Check source build and APK identity
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > /tmp/build-run.json
-          python3 - <<'PY'
-          import json,os
-          r=json.load(open('/tmp/build-run.json'))
-          assert r['conclusion']=='success' and r['head_sha']==os.environ['SOURCE_SHA']
-          assert r['head_branch']=='main' and r['repository']['full_name']==os.environ['GITHUB_REPOSITORY']
-          assert r['path']=='.github/workflows/android-release.yml'
-          PY
-          gh run download "$BUILD_RUN_ID" --repo "$GITHUB_REPOSITORY" --name android14-release-unsigned --dir "$RUNNER_TEMP/actual-build"
-          python3 tools/ci_release.py compare --artifact "$RUNNER_TEMP/actual-build"
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" verify --print-certs "$APK_FILE" > /tmp/apk-certificate.txt
-          grep -Fx "Signer #1 certificate SHA-256 digest: $CERT_SHA256" /tmp/apk-certificate.txt
-          "$tools/aapt" dump badging "$APK_FILE" > /tmp/apk-badging.txt
-          grep -F "package: name='com.hongguotv.nativeapp' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" /tmp/apk-badging.txt
-          if grep -q 'application-debuggable' /tmp/apk-badging.txt; then exit 1; fi
-          git cat-file -e "$SOURCE_SHA^{commit}"
-          if git rev-parse --verify "refs/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-            test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$SOURCE_SHA"
-          fi
-      - name: Prepare source, checksums and release notes
-        run: |
-          set -euo pipefail
-          mkdir -p release-output
-          cp "$APK_FILE" "release-output/$APK_NAME"
-          cp .release/build-verification.json release-output/build-verification.json
-          git archive --format=zip --prefix=hongguotv-source/ --output="release-output/hongguotv-$VERSION_NAME-source.zip" "$SOURCE_SHA"
-          cd release-output
-          sha256sum "$APK_NAME" "hongguotv-$VERSION_NAME-source.zip" build-verification.json > SHA256SUMS
-          printf '%s\n' "Android 14 定制版 $VERSION_NAME" '' > NOTES.md
-          if [[ "$VERSION_NAME" == '0.11.28-android14-transitions' ]]; then
-            printf '%s\n' '扫码登录的二维码随可用空间缩放。转屏或调整窗口时保留当前二维码和扫码进度。' '' '手机和平板跟随系统旋转设置，竖屏拿起即可按原有画面模式观看竖屏剧。转屏不重新打开当前集，保留播放进度、暂停状态和待播队列。' '' '触屏长按播放画面可临时切到 2 倍速，松手恢复原速。轻点仍可打开菜单，遥控器的长按设置保持不变。' '' '选集弹窗随窗口调整，窄屏详情页减少每行集数。普通电视保留横屏和遥控器操作。' '' '原证书覆盖更新，无需卸载。手机与小米 S85 的实际扫码和播放体验仍待真机确认。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.27-android14-transitions' ]]; then
-            printf '%s\n' '新增新剧榜，搜索同名多季时可按季号排序，指定季优先。网页搜索超时后改用备用接口。' '' '实用工具新增“网络协议”，默认自动。遇到网络超时可在应用内选择“仅 IPv4”，不影响电视系统设置。' '' '固定 1080P 时优化同画质换线、分段续读和冻结恢复，改进 HEVC 兼容性，并加强旧观看记录和收藏保护。' '' '使用原证书覆盖升级，无需卸载。已验证两部剧的在线目录和备用搜索。小米 S85 上的整集播放与连播仍需实测。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.26-android14-transitions' ]]; then
-            printf '%s\n' '修复首页和详情页部分超时、空响应导致的剧集列表加载失败。首页可从同类目录继续翻页，分集列表会核对集数和剧目，目录服务器超时时可切换至备用服务器。' '' '保留固定 1080P、换集预加载、账号和观看记录。使用原包名及原证书覆盖升级。' '' '已在电脑上对照正常请求和模拟超时，验证真实目录的集数与翻页。小米 S85 尚未实测。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.25-android14-transitions' ]]; then
-            printf '%s\n' '保持 1080P。播放时优先给音频解码器送数据，连续掉帧或音频供给不足时缩短等待，推迟新的预加载，保留已排队的下一集。' '' '小米手机使用同一份播放器代码，三轮均自然播完第 1 集并自动连播第 2 集。小米 S85 的高负载表现还需实机确认。' '' '使用原包名和原证书覆盖升级。账号和观看记录的存储方式未改动。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.24-android14-transitions' ]]; then
-            printf '%s\n' '正片默认固定 1080P。播放和预加载都会核对视频尺寸，没有合适的 1080P 片源时可手动切换清晰度。' '' '优先使用兼容的硬件视频解码器，调整音频供给。下一集在靠近片尾时预加载，音频供给不足时再推迟。保留手动选择解码器和清晰度的功能。' '' '使用原包名和原证书覆盖升级。账号和观看记录的存储方式未改动。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.23-android14-transitions' ]]; then
-            printf '%s\n' '修复搜索返回异常网页、缺少分类时无法显示或翻页的问题。优先尝试高清多档片源，保留单集回退。增加当前集缓冲，按倍速和剩余片长安排下一集预加载，减少重复请求。' '' '使用原包名和原证书覆盖升级。保留左上角透明时钟、右下角网速、账号和观看记录。电视弱网表现仍需实机验证。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.22-android14-transitions' ]]; then
-            printf '%s\n' '时钟移到播放画面左上角，字号略微缩小。时钟和右下角的缓冲网速都去掉了黑色底块，只保留轻微文字阴影。' '' '使用原包名和原证书覆盖升级。本次仅调整显示布局。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.21-android14-transitions' ]]; then
-            printf '%s\n' '播放页右上角显示时间；缓冲时的网速和加载动画移到右下角，移除画面中央的缓冲提示。保留原生播放器、换集预加载、手机菜单、账号和观看记录。' '' '本地流畅度采样和布局验证范围见源码中的 kotlin-tv/PLAYBACK_STATUS_2026_12_16.md；本次不将未复现的电视卡顿宣称已修复。使用原包名和原证书覆盖升级。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.20-android14-transitions' ]]; then
-            printf '%s\n' '修复选中剧目后提示“页面没有内容数据”、无法进入选集的问题：官网缺少详情数据时，使用已选剧目信息和现有 App 完整目录恢复详情；失败后不再残留加载提示。保留原生 Media3、换集预加载、手机菜单、账号和观看记录及在线更新。' '' '本地验证范围和结果见源码中的 kotlin-tv/DETAIL_RECOVERY_2026_12_16.md。使用原包名和原证书覆盖升级；电视由用户在线更新后测试。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.19-android14-transitions' ]]; then
-            printf '%s\n' '适配近期上游播放和搜索修复：更新单集取流协议与备用线路，恢复 HTTP444 后的搜索和分页，处理播放停滞、解码失败及片源分辨率标注不一致。保留原生 Media3、换集预加载、手机菜单、账号和观看记录及在线更新。使用原包名和原证书覆盖升级。' '' '本地使用 App 自身播放器验证《全球死考》第七季第1集从00:00、1倍速自然播完，并自动进入第2集继续播放。详细范围和证据见源码中的 kotlin-tv/UPSTREAM_FIXES_2026_12_11.md。电视由用户在线更新后实测，本轮未操作电视。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.18-android14-transitions' ]]; then
-            printf '%s\n' '修复官网分集目录仅返回少量混淆ID而导致无法进入播放的问题：必要时读取完整App目录，保留原数字集号与顺序。保留原生Media3播放、换集预加载、手机菜单、账号和观看记录，以及启动自动检查和手动检查更新。使用原包名和原证书覆盖升级。' '' '本地已验证《全球死考》第七季155集目录，并由App自身ExoPlayer以1倍速从00:00自然播完第1集，自动进入第2集继续播放超过10秒。详细证据与范围见源码中的kotlin-tv/PLAYBACK_DIRECTORY_2026_11_28.md。本轮未操作电视，实体电视上的账号、旧历史和播放结果以现场实测为准。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.17-android14-transitions' ]]; then
-            printf '%s\n' '修复播放接口再次返回空响应的问题：新增纯 Kotlin 匿名 SDK 会话握手，在原取流有限恢复仍为空时启用，并供后续换集和预加载复用。保留原生 Media3 播放、手机触摸菜单与电视遥控、账号和原有观看记录，以及启动自动检查和手动检查更新。使用原包名和原证书覆盖升级。' '' '本地真实正片、自然连播及验证限制见源码中的 kotlin-tv/PLAYBACK_SDK_2026_11_24.md。小米 S85 现场网络、账号和历史保留状态以电视实测为准。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.16-android14-transitions' ]]; then
-            printf '%s\n' '修复手机触摸播放菜单：点按画面显示或收起菜单，选集和按钮单次点击生效，新增直接倍速入口，窄屏菜单支持左右滑动。保留电视遥控器操作、原生 Media3 播放、换集预加载、账号、观看记录和在线更新。使用原证书覆盖升级。' '' '验证范围和结果见源码中的 kotlin-tv/MOBILE_CONTROLS_2026_11_24.md。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.15-android14-transitions' ]]; then
-            printf '%s\n' '移植上游纯 Kotlin 播放签名与 App 取流请求修复，处理播放接口空响应和不兼容编码回退。保留原生 Media3 播放、换集预加载、画面衔接、账号和观看记录，以及启动自动检查和手动检查更新。使用原证书覆盖升级。' '' '具体本地验证结果及限制见源码中的 kotlin-tv/PLAYBACK_FIX_2026_11_24.md；小米 S85 整集播放、自动连播及账号记录保留由用户在线更新后实测。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.14-android14-transitions' ]]; then
-            printf '%s\n' '移植上游 video_tab 播放修复，解决旧取流接口返回空响应的问题。保留原生 Media3 播放、换集预加载、账号和观看记录，以及启动自动检查和手动检查更新。使用原证书覆盖升级。' '' '已验证目标第 1、2 集真实媒体取流；电视整集播放和自动连播由用户在线更新后实测。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.13-android14-transitions' ]]; then
-            printf '%s\n' '恢复启动自动检查、工具菜单手动检查和更新记录；修复版使用旧版更新器兼容的资产名称与递增版本号，支持原证书覆盖安装。包含已线下验证的原生播放修复，保留账号、观看记录及换集预加载。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.11-android14-transitions' ]]; then
-            printf '%s\n' '原生取流返回空响应时，自动在红果 TV 的同一个播放页打开内嵌官网播放器，继续播放当前集。方向键移动光标，确认键点击，返回键回到红果 TV 原生页面。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.10-android14-transitions' ]]; then
-            printf '%s\n' '原生取流返回空响应时，可从失败页面使用「官网播放」。遥控器方向键移动光标，确认键点击，网页遵循官网登录与播放规则。' '' >> NOTES.md
-          elif [[ "$VERSION_NAME" == '0.11.9-android14-transitions' ]]; then
-            printf '%s\n' '发现新版后会在回到首页时提示。更新检查遇到临时网络故障会重试一次，可在工具菜单查看最近检查的时间和结果。' '' >> NOTES.md
-          fi
-          printf '%s\n' '由 GitHub Actions 从源码编译并通过单元测试和 Lint，使用原证书在本机签名。' '' "源码提交：https://github.com/$GITHUB_REPOSITORY/commit/$SOURCE_SHA" "打包记录：https://github.com/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" >> NOTES.md
-      - name: Create draft and verify assets before publishing
-        run: |
-          set -euo pipefail
-          python3 tools/ci_release.py publish --output release-output
+        run: ./kotlin-tv/gradlew -p kotlin-tv --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process :core:test --tests '*SeasonSearchPortTest' :app:testDebugUnitTest --tests '*AccountStoreTest' --tests '*MobilePlaybackControlsTest' --tests '*TvSurfaceAndArtworkTest' --continue --console=plain

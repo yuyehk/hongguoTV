@@ -25,6 +25,32 @@ class AccountStoreTest {
     private val prefs get()=app.getSharedPreferences("cloud_account_secure",0)
     private fun cred(id:String)=AccountCredentials("sessionid=private-$id","device-$id","install-$id")
     @Before fun reset(){prefs.edit().clear().commit()}
+    @Test fun failedReadBackLeavesEverySavedAccountUsable() {
+        val good = AccountStore(app, cipher)
+        good.save(cred("a"), CloudProfile("a","甲"))
+        val before = prefs.all.toMap()
+        val brokenProvider = object : AccountCipher by cipher {
+            override fun encrypt(raw: ByteArray) = cipher.encrypt(raw).also { it[it.lastIndex] = 0; it[0] = (it[0].toInt() xor 1).toByte() }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            AccountStore(app, brokenProvider).save(cred("b"), CloudProfile("b","乙"))
+        }
+        assertEquals(before, prefs.all)
+        assertEquals(cred("a"), AccountStore(app, cipher).load().active?.credentials)
+    }
+
+    @Test fun saveFailureReportsOnlyTheStageAndErrorType() {
+        val brokenProvider = object : AccountCipher by cipher {
+            override fun encrypt(raw: ByteArray): ByteArray =
+                throw java.security.ProviderException("sessionid=private-a")
+        }
+        val error = assertThrows(Exception::class.java) {
+            AccountStore(app, brokenProvider).save(cred("a"), CloudProfile("a","甲"))
+        }
+        assertFalse(error.message.orEmpty().contains("private-a"))
+        assertTrue(error.message.orEmpty().contains("ProviderException"))
+        assertTrue(prefs.all.isEmpty())
+    }
     @Test fun twoAccountsRemainEncryptedAndSwitchPersistsAcrossInstances(){
         val s=AccountStore(app,cipher);s.save(cred("a"),CloudProfile("a","甲","https://example.org/a"));s.save(cred("b"),CloudProfile("b","乙"))
         assertEquals("a",s.select("a").active?.profile?.id)

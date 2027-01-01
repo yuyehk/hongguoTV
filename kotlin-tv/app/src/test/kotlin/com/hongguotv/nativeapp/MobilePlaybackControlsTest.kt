@@ -168,6 +168,70 @@ class MobilePlaybackControlsTest {
         tapAt(root, visible.exactCenterX() - origin[0], visible.exactCenterY() - origin[1])
     }
 
+    @Test fun keyboardRemoteWithSeparatePressAndReleaseTimesExitsOnce() {
+        PlaybackScreen(touch = false).use { screen ->
+            screen.key(KeyEvent.KEYCODE_DPAD_UP)
+            fun send(action: Int, time: Long, flags: Int = KeyEvent.FLAG_FROM_SYSTEM, device: Int = 12) {
+                screen.activity.dispatchKeyEvent(KeyEvent(time, time, action, KeyEvent.KEYCODE_BACK,
+                    0, 0, device, 158, flags, InputDevice.SOURCE_KEYBOARD))
+            }
+            send(KeyEvent.ACTION_DOWN, 500)
+            send(KeyEvent.ACTION_UP, 520, device = 13)
+            send(KeyEvent.ACTION_UP, 540, flags = 0)
+            send(KeyEvent.ACTION_UP, 2600)
+            assertTrue(get(screen.activity, "panel") as Boolean)
+            send(KeyEvent.ACTION_DOWN, 3000)
+            send(KeyEvent.ACTION_UP, 3080)
+            assertFalse(get(screen.activity, "panel") as Boolean)
+            send(KeyEvent.ACTION_UP, 3100)
+            assertEquals("player", get(screen.activity, "screen"))
+        }
+    }
+
+    @Test fun missingSoftwareDecoderOffersTheDecoderChooserInsteadOfLosingTheEpisode() {
+        PlaybackScreen(autoplay = false).use { screen ->
+            val prefs = screen.activity.getSharedPreferences("native-decoder-choice-v1", 0)
+            prefs.edit().putString("mode", "SOFTWARE").commit()
+            try {
+                val failure = androidx.media3.exoplayer.ExoPlaybackException.createForRenderer(
+                    IllegalStateException(), "fixture", 0,
+                    androidx.media3.common.Format.Builder().setSampleMimeType("video/hevc").build(),
+                    androidx.media3.common.C.FORMAT_UNSUPPORTED_SUBTYPE, false,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+                MainActivity::class.java.getDeclaredMethod("playerFailure", Throwable::class.java)
+                    .apply { isAccessible = true }.invoke(screen.activity, failure)
+                val label = get(screen.activity, "playbackText") as TextView
+                assertTrue(label.text.toString(), label.text.contains("软件解码"))
+                assertTrue(screen.button("切换解码").performClick())
+                assertTrue(ShadowDialog.getLatestDialog().isShowing)
+                assertEquals(0, get(screen.activity, "episodeIndex"))
+            } finally { prefs.edit().remove("mode").commit() }
+        }
+    }
+
+    @Test fun episodePickerOffersOnlyPlayableSeasonsAndDoesNotSwitchMerelyOnFocus() {
+        PlaybackScreen(touch = false).use { screen ->
+            val season = Series("100", "云海第二季")
+            field(screen.activity, "detail").set(screen.activity, Detail(season, listOf("101","102","103")))
+            field(screen.activity, "catalog").set(screen.activity, listOf(
+                Series("400","云海之上第三季"), season, Series("300","云海第三季",badge = "待上线"),
+                Series("200","云海第一季"), Series("200","云海第一季")))
+            screen.key(KeyEvent.KEYCODE_DPAD_DOWN)
+            val dialog = ShadowDialog.getLatestDialog()
+            val decor = dialog.window!!.decorView
+            layout(decor, 480, 324)
+            val chips = views(decor).filterIsInstance<TextView>().filter { it.text.matches(Regex("第[0-9]+季")) }
+            assertEquals(listOf("第1季", "第2季"), chips.map { it.text.toString() })
+            assertTrue(chips.last().isSelected)
+            assertTrue(chips.first().requestFocus())
+            assertEquals("100", (get(screen.activity, "detail") as Detail).series.id)
+            dialog.dismiss()
+            ShadowLooper.idleMainLooper()
+            assertEquals("101", screen.player.currentMediaItem!!.mediaId)
+            assertTrue(screen.player.playWhenReady)
+        }
+    }
+
     @Test fun bothPlaybackActivitiesFollowTheUsersRotationSettingWithoutRecreation() {
         val app = RuntimeEnvironment.getApplication()
         for (type in listOf(MainActivity::class.java, SourcePlaybackActivity::class.java)) {
