@@ -54,4 +54,18 @@ jobs:
           HONGGUOTV_CENTRAL_MIRROR: '1'
           HONGGUOTV_UNSIGNED_RELEASE: '1'
           HONGGUOTV_TEST_MAVEN_CACHE: /home/runner/.m2/repository
-        run: ./kotlin-tv/gradlew -p kotlin-tv --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process :core:test --tests '*SeasonSearchPortTest' :app:testDebugUnitTest --tests '*AccountStoreTest' --tests '*MobilePlaybackControlsTest' --tests '*TvSurfaceAndArtworkTest' --continue --console=plain
+        run: ./kotlin-tv/gradlew -p kotlin-tv --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx2g -Dfile.encoding=UTF-8' -Pkotlin.compiler.execution.strategy=in-process :core:test :app:testDebugUnitTest :app:lintDebug --continue --console=plain
+      - name: Report test counts and failing assertions
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          for mod in ("core", "app"):
+              found = 0
+              for path in pathlib.Path("kotlin-tv", mod, "build/test-results").glob("*/TEST-*.xml"):
+                  root = ET.parse(path).getroot()
+                  found += int(root.get("tests", "0"))
+                  for failure in root.iter("failure"):
+                      print("Assertion in", path.name, (failure.text or "")[:850])
+              print(mod, "test cases:", found)
+          PY

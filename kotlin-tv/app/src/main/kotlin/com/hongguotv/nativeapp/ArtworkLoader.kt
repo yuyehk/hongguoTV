@@ -352,11 +352,25 @@ class ArtworkLoader(context: Context) {
     }
 
     private fun fetch(job: Job): Bitmap? {
+        for (url in artworkSources(job.key.url, android.os.Build.VERSION.SDK_INT)) {
+            if (job.cancelled) return null
+            try {
+                fetch(job, url)?.let { return it }
+            } catch (_: java.io.IOException) {
+                // A failed HEIC request must not prevent trying the public JPEG.
+            } finally {
+                job.call = null
+            }
+        }
+        return null
+    }
+
+    private fun fetch(job: Job, url: String): Bitmap? {
         val bytes =
-            disk.get(job.key.url)
+            disk.get(url)
                 ?: run {
                     if (job.cancelled) return null
-                    val call = http.newCall(Request.Builder().url(job.key.url).build())
+                    val call = http.newCall(Request.Builder().url(url).build())
                     job.call = call
                     if (job.cancelled) {
                         call.cancel()
@@ -376,7 +390,7 @@ class ArtworkLoader(context: Context) {
                             }
                         }
                         if (job.cancelled) return null
-                        out.toByteArray().also { disk.put(job.key.url, it) }
+                        out.toByteArray().also { disk.put(url, it) }
                     }
                 }
         if (job.cancelled) return null

@@ -183,6 +183,7 @@ class MainActivity : Activity() {
     private var homeUpdates: TextView? = null
     private val resumeCards = mutableListOf<View>()
     private var episodePanel: EpisodePanel? = null
+    private var pickerSiblings = emptyList<Series>()
     private val recovery = RecoveryBudget()
     private var retryPending = false
     private var autoRecovery = false
@@ -739,7 +740,7 @@ class MainActivity : Activity() {
                             if (result is OpenedStream) result.video.close()
                             Unit
                         }
-                        if (isDestroyed || generation != ticket) discard()
+                        if (isDestroyed || generation != ticket || workScope !== scope) discard()
                         else if (foreground) done(result)
                         else {
                             deferredWork?.discard?.invoke()
@@ -748,7 +749,7 @@ class MainActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     main.post {
-                        if (!isDestroyed && generation == ticket) {
+                        if (!isDestroyed && generation == ticket && workScope === scope) {
                             if (foreground) failed(e) else deferredWork = DeferredUi({ failed(e) })
                         }
                     }
@@ -1380,7 +1381,7 @@ class MainActivity : Activity() {
                         when (requestTab) {
                             0 -> ResolvedSearchPage(requestPage, repository.home(requestPage, requestType))
                             2 -> ResolvedSearchPage(requestPage, repository.comicRanking(requestPage))
-                            else -> resolveSearchPage(requestPage) { repository.searchAll(requestQuery, it) }
+                            else -> resolveSearchPage(requestPage) { repository.searchPrimary(requestQuery, it) }
                         }
                     result
                 },
@@ -1417,6 +1418,8 @@ class MainActivity : Activity() {
                         catalogGrid(body, keepNav || focusNav, keepType || focusType)
                         if (keepInput) searchInput?.requestFocus()
                         else if (keepSuggestion != null) keepSuggestion.requestFocus()
+                        if (requestTab == 1 && loaded.page == 1 && result.items.isNotEmpty())
+                            expandFirstSearch(requestQuery, result)
                     }
                 },
                 { problem ->
@@ -1449,6 +1452,24 @@ class MainActivity : Activity() {
                 },
             )
         } else catalogGrid(body, focusNav, focusType)
+    }
+
+    private fun expandFirstSearch(keyword: String, primary: CatalogPage) {
+        val browser = continuousCatalog ?: return
+        // A page turn or a new query cancels this optional request. Preserve the selected
+        // series and its scroll position when new seasons are inserted ahead of it.
+        work(
+            { repository.expandSearch(keyword, primary) },
+            { combined ->
+                if (continuousCatalog === browser && page == 1 && query == keyword &&
+                    catalog === primary.items && combined.items != catalog) {
+                    val position = browser.capture()
+                    catalog = combined.items
+                    browser.show(catalog, hasMore, position)
+                }
+            },
+            { /* Keep the successful first page on an optional lookup failure. */ },
+        )
     }
 
     private fun catalogGrid(
@@ -2390,6 +2411,7 @@ class MainActivity : Activity() {
         relatedSection = null
         val accountScope = cloudAccount.historyScope
         pendingDetail = series
+        pickerSiblings = emptyList()
         detailAutoplay = autoplay
         invalidatePage()
         releaseCatalogViews()
@@ -2804,7 +2826,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if(!reuse) {
             root.removeAllViews(); root.setBackgroundColor(Color.BLACK)
-            val view=PlayerView(this).apply {
+            val view=PlaybackSurface.playerView(this).apply {
                 useController=false; resizeMode=frameResizeMode(); isFocusable=false
                 setKeepContentOnPlayerReset(true); setShutterBackgroundColor(Color.BLACK); setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 contentDescription = "显示或收起播放菜单"
@@ -3335,7 +3357,8 @@ class MainActivity : Activity() {
         cancelPrefetch()
         // Learn only the actual video track's failed codec/size, then reopen with a fresh decoder.
         // openStream can try another codec even if the primary model has no lower labeled tier.
-        if (isVideoDecoderFailure(problem)) {
+        val missingSoftware = DecoderPolicy.missingSoftwareDecoder(this, problem)
+        if (!missingSoftware && isVideoDecoderFailure(problem)) {
             val track = currentTrack
             // Never turn an audio failure or an unverified manifest size into a persistent verdict.
             if (track != null && track.width > 0 && track.height > 0)
@@ -3350,7 +3373,7 @@ class MainActivity : Activity() {
                 return
             }
         }
-        if (autoSkipIncompatible(problem)) return
+        if (!missingSoftware && autoSkipIncompatible(problem)) return
         playError = true
         player?.pause()
         progressBar.visibility = View.GONE
@@ -3358,6 +3381,19 @@ class MainActivity : Activity() {
         controls.removeAllViews()
         controls.visibility = View.VISIBLE
         panel = true
+        if (missingSoftware) {
+            playbackText.text = "本机没有适用的软件解码器"
+            val actions = playbackControlRow()
+            val ticket = generation
+            addButton(actions, "切换解码") {
+                DecoderPolicy.showChooser(this) {
+                    if (generation == ticket && screen == "player" && foreground)
+                        playEpisode(episodeIndex, retryPosition, retryAutoplay && !sleepStopped, recovering = true)
+                }
+            }.requestFocus()
+            addButton(actions, "返回选集") { returnToDetail(true) }
+            return
+        }
         val decoding = incompatibleFailure(problem)
         val retryable =
             if (decoding) false else if (problem is PlaybackException)
@@ -3791,24 +3827,46 @@ class MainActivity : Activity() {
         requestedAutoplay = playbackIntent()
         saveProgress()
         var resumeOnClose = true
-        val next =
+        lateinit var next: EpisodePanel
+        val seasons = EpisodeSeasonPicker(
+            data, episodeIndex, repository, library, io, main,
+            { generation == ticket && screen == "player" && episodePanel === next && !isDestroyed },
+            { Toast.makeText(this, "该季加载失败，请重试", Toast.LENGTH_SHORT).show() },
+        )
+        next =
             EpisodePanel(
                 this,
                 data.episodes.size,
                 episodeIndex,
                 { current, view, located ->
-                    tvTools.episodePicker(data.episodes.size, current, view, located)
+                    tvTools.episodePicker(seasons.preview.episodes.size, current, view, located)
                 },
                 { selected ->
-                    if (selected == episodeIndex) episodePanel?.dismiss()
-                    else {
+                    val chosen = seasons.preview
+                    if (chosen === data && selected == episodeIndex) next.dismiss()
+                    else if (generation == ticket && foreground && episodePanel === next) {
                         resumeOnClose = false
-                        episodePanel?.dismiss()
+                        seasons.close()
+                        next.dismiss()
+                        if (chosen !== data) {
+                            // Save against the old ID before changing series. Retain the player and
+                            // last frame, but never claim the old season's queued episode or time.
+                            saveProgress()
+                            cancelPrefetch(resetBudget = true)
+                            playbackReady = false
+                            pickerSiblings = seasons.options.map { it.series }
+                            detail = chosen
+                            pendingDetail = chosen.series
+                            synopsisExpanded = false
+                            library.observeFavorite(chosen.series.id, chosen.episodes.size,
+                                System.currentTimeMillis(), acknowledge = true)
+                        }
                         playEpisode(selected)
                     }
                 },
                 {
-                    episodePanel = null
+                    seasons.close()
+                    if (episodePanel === next) episodePanel = null
                     if (resumeOnClose && foreground && generation == ticket && screen == "player") {
                         if (requestedAutoplay && !sleepStopped && !pausedForLifecycle &&
                             player?.currentMediaItem?.mediaId == data.episodes.getOrNull(episodeIndex))
@@ -3827,7 +3885,7 @@ class MainActivity : Activity() {
         // Set the owner before pause callbacks run, so only unfinished speculation is cancelled.
         cancelPrefetch(resetBudget=true,keepQueued=true)
         player?.pause()
-        next.show()
+        seasons.attach(next, pickerSiblings + catalog)
     }
 
     private fun hidePanel() {
@@ -4018,10 +4076,15 @@ class MainActivity : Activity() {
                     KeyEvent.ACTION_UP -> {
                         val press = playerBackPress
                         if (press != null && event.deviceId == press.deviceId && event.source == press.source) {
-                            // HDMI-CEC may timestamp the release independently of the press.
-                            val cecRelease = event.isFromSource(InputDevice.SOURCE_HDMI) &&
-                                event.downTime == event.eventTime && event.eventTime >= press.downTime
-                            if (event.downTime == press.downTime || cecRelease) {
+                            // Some remotes report a new downTime on key-up. Restrict keyboard
+                            // pairing to system events from this device, within one short press.
+                            val separateRelease = event.downTime == event.eventTime &&
+                                event.eventTime >= press.downTime &&
+                                (event.isFromSource(InputDevice.SOURCE_HDMI) ||
+                                    (event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+                                        event.flags and KeyEvent.FLAG_FROM_SYSTEM != 0 &&
+                                        event.eventTime - press.downTime <= 2_000L))
+                            if (event.downTime == press.downTime || separateRelease) {
                                 playerBackPress = null
                                 if (!event.isCanceled) goBack()
                             }

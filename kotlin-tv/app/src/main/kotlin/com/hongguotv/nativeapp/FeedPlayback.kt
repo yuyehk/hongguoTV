@@ -300,7 +300,7 @@ internal class Media3TrialPlayback(context: Context) : TrialPlayback {
     private val player = preloadBuilder.buildExoPlayer()
     private val items = linkedMapOf<String, MediaItem>()
     private val surface =
-        PlayerView(context).apply {
+        PlaybackSurface.playerView(context).apply {
             useController = false
             isFocusable = false
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT

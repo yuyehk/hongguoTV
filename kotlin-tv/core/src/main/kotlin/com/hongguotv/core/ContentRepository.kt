@@ -529,9 +529,7 @@ class ContentRepository(
                 SearchPayload.playable(video) &&
                     (genre == null || video.str("genre").ifBlank { row.str("genre") } == genre)
             }.map { video ->
-                val parsed = card(video)
-                if (parsed.title.isNotBlank()) parsed
-                else parsed.copy(title = video.str("title").ifBlank { row.str("name") })
+                card(video).copy(title = SearchPayload.title(video) { row.str("name") })
             }
         })
     }
@@ -593,10 +591,14 @@ class ContentRepository(
 
     /** Anonymous first-party website suggestions; pinyin matching is provided by the server. */
     // 获取服务端搜索联想，供遥控搜索输入框展示候选词。
+    private val firstPages = SearchCache<CatalogPage>(clock, 16)
+    private val suggestions = SearchCache<List<String>>(clock, 32)
+
     fun searchSuggestions(keyword: String): List<String> {
         val clean = keyword.trim()
         if (clean.isEmpty()) return emptyList()
         require(clean.length <= 80)
+        suggestions.get(clean)?.let { return it }
         val raw =
             text(
                 "$site/incent_resource/suggestion?app_id=8662&web_id=$suggestionWebId&query=${Signer.encode(clean)}&count=8"
@@ -612,14 +614,36 @@ class ContentRepository(
             .filter { it.isNotBlank() && it.length <= 80 }
             .distinct()
             .take(8)
+            .also { if (it.isNotEmpty()) suggestions.put(clean, it) }
     }
 
-    /** The public website now loads cross-category results through its JSON endpoint. */
     fun searchAll(keyword: String, page: Int = 1, type: ContentType? = null): CatalogPage {
-        val primary = searchAllPage(keyword, page, type = type)
-        // Only enrich one exact family on the first combined results page. Related-work
-        // responses do not reliably carry the genre needed by single-category searches.
-        if (page != 1 || type != null || primary.items.isEmpty()) return primary
+        if (type != null) return searchAllPage(keyword, page, type = type)
+        val primary = searchPrimary(keyword, page)
+        return if (page == 1) expandSearch(keyword, primary) else primary
+    }
+
+    /** A first page from the App route must always restart its own pagination cursors. */
+    fun searchPrimary(keyword: String, page: Int = 1, refresh: Boolean = false): CatalogPage {
+        RequestScope.ensureActive()
+        if (page != 1) return searchAllPage(keyword, page)
+        val route = null to keyword
+        if (refresh) firstPages.remove(keyword)
+        synchronized(appSearchRoutes) {
+            if (route !in appSearchRoutes) firstPages.get(keyword)?.let { return it }
+        }
+        val primary = searchAllPage(keyword, page)
+        synchronized(appSearchRoutes) {
+            if (route !in appSearchRoutes && primary.items.isNotEmpty())
+                firstPages.put(keyword, primary)
+        }
+        return primary
+    }
+
+    /** Optional related-work lookups are separate so the UI can paint primary results first. */
+    fun expandSearch(keyword: String, primary: CatalogPage): CatalogPage {
+        RequestScope.ensureActive()
+        if (primary.items.isEmpty()) return primary
         val family = SeasonContinuation.baseTitle(keyword)
         if (family.length < 2) return primary
         val requested = SeasonContinuation.season(keyword)
@@ -676,6 +700,7 @@ class ContentRepository(
     private fun rememberAppSearchRoute(route: Pair<ContentType?, String>) {
         synchronized(appSearchRoutes) {
             RequestScope.ensureActive()
+            if (route.first == null) firstPages.remove(route.second)
             appSearchRoutes.add(route)
             while (appSearchRoutes.size > 100) appSearchRoutes.remove(appSearchRoutes.first())
         }
@@ -711,6 +736,26 @@ class ContentRepository(
     // Independent search state: opening a detail must never reset the catalog's live cursor.
     private val seasonSearch by lazy { ContentRepository(http, clock) }
 
+    /** Snapshot only. A picker must never start network work on the UI thread. */
+    fun cachedSeasons(current: Series, catalog: List<Series>): List<SeasonOption> {
+        val rows = synchronized(relatedSearchCache) {
+            relatedSearchCache[current.id to current.title]?.let { state ->
+                state.pages.values.lastOrNull()?.items ?: state.official
+            }
+        } ?: synchronized(relatedCache) { relatedCache[current.id] }.orEmpty()
+        return SeasonFamilies.playable(current, rows, catalog)
+    }
+
+    fun needsSeasonLookup(current: Series): Boolean =
+        current.id.matches(Regex("[0-9]{1,30}")) &&
+            synchronized(relatedCache) { current.id !in relatedCache }
+
+    /** Direct playback can skip the detail screen. Only make the bounded, single-host lookup. */
+    fun loadSeasons(current: Series, catalog: List<Series>): List<SeasonOption> {
+        val official = loadRelated(current.id, force = false, forSearch = true)
+        return SeasonFamilies.playable(current, official, catalog)
+    }
+
     /** One explicit website search page per invocation, never invoked by favorite monitoring. */
     fun relatedComplete(current: Series, page: Int = 1, force: Boolean = false): RelatedWorksPage {
         require(current.id.matches(Regex("[0-9]{1,30}")) && page in 1..100)
@@ -721,8 +766,8 @@ class ContentRepository(
             if (force && page == 1) relatedSearchCache.remove(key)
             relatedSearchCache[key]
         }
-        state?.pages?.get(page)?.let { return it }
-        if (page > 1 && (state == null || state.pages[page - 1]?.nextPage != page))
+        synchronized(relatedSearchCache) { state?.pages?.get(page) }?.let { return it }
+        if (page > 1 && synchronized(relatedSearchCache) { state?.pages?.get(page - 1)?.nextPage } != page)
             throw SearchSessionExpiredException()
         if (state == null) {
             var officialMissing = false
@@ -738,7 +783,7 @@ class ContentRepository(
             }
         }
         val active = state
-        val before = active.pages[page - 1]?.items ?: active.official
+        val before = synchronized(relatedSearchCache) { active.pages[page - 1]?.items } ?: active.official
         if (query.isBlank()) return RelatedWorksPage(before, null, false, "片名缺少可搜索的主体，仅显示官方相关作品")
         val searched = try { seasonSearch.searchAllPage(query, page, preserveMore = true) } catch (failure: Exception) {
             rethrowCancellation(failure)
@@ -754,8 +799,10 @@ class ContentRepository(
             else -> "同名搜索已读完，可能存在不同命名的续作；搜索匹配需手动核对"
         }
         val result = RelatedWorksPage(items, if (more && page < 100) page + 1 else null, complete, message)
-        active.pages[page] = result
-        active.updatedAt = clock()
+        synchronized(relatedSearchCache) {
+            active.pages[page] = result
+            active.updatedAt = clock()
+        }
         return result
     }
 

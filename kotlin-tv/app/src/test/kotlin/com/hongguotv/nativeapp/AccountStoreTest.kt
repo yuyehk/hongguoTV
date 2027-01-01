@@ -13,6 +13,13 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 internal fun offlineAccountHttp()=okhttp3.OkHttpClient.Builder().addInterceptor {throw java.io.IOException("offline account fixture")}.build()
+internal interface AccountCipher : VaultCipher {
+    fun encrypt(raw:ByteArray):ByteArray
+    fun decrypt(raw:ByteArray):ByteArray
+    override fun seal(raw: ByteArray, previous: String?): String =
+        android.util.Base64.encodeToString(encrypt(raw), android.util.Base64.NO_WRAP)
+    override fun open(value: String) = decrypt(android.util.Base64.decode(value, android.util.Base64.NO_WRAP))
+}
 internal class FixtureAccountCipher: AccountCipher {
     private val key=SecretKeySpec(ByteArray(16){(it+1).toByte()},"AES")
     override fun encrypt(raw:ByteArray):ByteArray = Cipher.getInstance("AES/GCM/NoPadding").let {it.init(Cipher.ENCRYPT_MODE,key);it.iv+it.doFinal(raw)}
@@ -29,8 +36,9 @@ class AccountStoreTest {
         val good = AccountStore(app, cipher)
         good.save(cred("a"), CloudProfile("a","甲"))
         val before = prefs.all.toMap()
-        val brokenProvider = object : AccountCipher by cipher {
-            override fun encrypt(raw: ByteArray) = cipher.encrypt(raw).also { it[it.lastIndex] = 0; it[0] = (it[0].toInt() xor 1).toByte() }
+        val brokenProvider = object : AccountCipher {
+            override fun decrypt(raw: ByteArray) = cipher.decrypt(raw)
+            override fun encrypt(raw: ByteArray) = cipher.encrypt(raw).also { it[0] = (it[0].toInt() xor 1).toByte() }
         }
         assertThrows(IllegalStateException::class.java) {
             AccountStore(app, brokenProvider).save(cred("b"), CloudProfile("b","乙"))
@@ -40,7 +48,8 @@ class AccountStoreTest {
     }
 
     @Test fun saveFailureReportsOnlyTheStageAndErrorType() {
-        val brokenProvider = object : AccountCipher by cipher {
+        val brokenProvider = object : AccountCipher {
+            override fun decrypt(raw: ByteArray) = cipher.decrypt(raw)
             override fun encrypt(raw: ByteArray): ByteArray =
                 throw java.security.ProviderException("sessionid=private-a")
         }
@@ -51,6 +60,49 @@ class AccountStoreTest {
         assertTrue(error.message.orEmpty().contains("ProviderException"))
         assertTrue(prefs.all.isEmpty())
     }
+    @Test fun wrappedLoginSurvivesRestartAndDoesNotSwitchBackToADifferentKey() {
+        var generation = 0
+        var imports = 0
+        var created = 0
+        val key = javax.crypto.KeyGenerator.getInstance("AES").generateKey()
+        val keys = AccountKeys({ null }, { generation++; throw java.security.ProviderException() },
+            { imports++; throw java.security.ProviderException() })
+        fun store(readable: Boolean = true): AccountStore {
+            val wrapper = object : AccountKeyWrapper {
+                override fun create(): String { created++; return "fixture-key" }
+                override fun open(wrapped: String): javax.crypto.SecretKey {
+                    check(readable && wrapped == "fixture-key")
+                    return key
+                }
+            }
+            return AccountStore(app, KeystoreAccountCipher(keys, wrapper))
+        }
+        store().save(cred("a"), CloudProfile("a", "甲"))
+        store().save(cred("b"), CloudProfile("b", "乙"))
+        assertEquals("a", store().select("a").activeId)
+        assertEquals(cred("a"), store().load().active?.credentials)
+        val saved = prefs.all.toMap()
+        assertFalse(saved.toString().contains("private-a"))
+        assertThrows(IllegalStateException::class.java) { store(false).save(cred("c"), CloudProfile("c","丙")) }
+        assertEquals(saved, prefs.all)
+        assertEquals(listOf(1, 1, 1), listOf(generation, imports, created))
+    }
+
+    @Test fun oldVaultCanBeReadAndNeverProvisionsOnKeyLoss() {
+        val key = SecretKeySpec(ByteArray(16) { (it + 1).toByte() }, "AES")
+        var available = true
+        val keys = AccountKeys({ key.takeIf { available } }, { fail() }, { fail() })
+        val vault = AccountStore(app, KeystoreAccountCipher(keys))
+        AccountStore(app, cipher).save(cred("a"), CloudProfile("a","甲"))
+        assertEquals(cred("a"), vault.load().active?.credentials)
+        vault.save(cred("b"), CloudProfile("b","乙"))
+        assertEquals(2, AccountStore(app, cipher).load().count)
+        val saved = prefs.all.toMap()
+        available = false
+        assertThrows(IllegalStateException::class.java) { vault.save(cred("c"), CloudProfile("c","丙")) }
+        assertEquals(saved, prefs.all)
+    }
+
     @Test fun twoAccountsRemainEncryptedAndSwitchPersistsAcrossInstances(){
         val s=AccountStore(app,cipher);s.save(cred("a"),CloudProfile("a","甲","https://example.org/a"));s.save(cred("b"),CloudProfile("b","乙"))
         assertEquals("a",s.select("a").active?.profile?.id)

@@ -2,41 +2,80 @@
 package com.hongguotv.nativeapp
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.hongguotv.core.AccountCredentials
 import com.hongguotv.core.CloudProfile
 import com.hongguotv.core.accountAvatarUrl
 import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal interface AccountCipher {
-    fun encrypt(raw:ByteArray):ByteArray
-    fun decrypt(raw:ByteArray):ByteArray
+internal interface VaultCipher {
+    fun seal(raw: ByteArray, previous: String?): String
+    fun open(value: String): ByteArray
     fun reset() {}
 }
-private class KeystoreAccountCipher:AccountCipher {
-    private fun key():SecretKey {
-        val store=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
-        (store.getKey(ALIAS,null) as? SecretKey)?.let {return it}
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-        }.generateKey()
+
+internal class KeystoreAccountCipher(
+    private val keys: AccountKeys = androidAccountKeys(ALIAS),
+    private val wrapper: AccountKeyWrapper = RsaAccountKey(RSA_ALIAS),
+) : VaultCipher {
+    // Original v2 and single-account records contain just Base64(IV + AES-GCM ciphertext).
+    // Keep the optional wrapped key and its ciphertext in a single atomic preference value.
+    override fun seal(raw: ByteArray, previous: String?): String {
+        var wrapped = previous?.let(::wrappedKey)
+        val key = when {
+            wrapped != null -> wrapper.open(wrapped)
+            previous != null -> keys.existing()
+            else -> try {
+                keys.forSave()
+            } catch (_: AesProvisionFailure) {
+                val created = wrapper.create()
+                wrapped = created
+                wrapper.open(created)
+            }
+        }
+        val encrypted = Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(Cipher.ENCRYPT_MODE, key)
+            check(iv.size == 12)
+            Base64.encodeToString(iv + doFinal(raw), Base64.NO_WRAP)
+        }
+        return if (wrapped == null) encrypted else "$PREFIX$wrapped.$encrypted"
     }
-    override fun encrypt(raw:ByteArray):ByteArray=Cipher.getInstance("AES/GCM/NoPadding").let {it.init(Cipher.ENCRYPT_MODE,key());it.iv+it.doFinal(raw)}
-    override fun decrypt(raw:ByteArray):ByteArray {
-        require(raw.size>28){"登录态数据不完整"}
-        return Cipher.getInstance("AES/GCM/NoPadding").let {it.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,raw.copyOfRange(0,12)));it.doFinal(raw.copyOfRange(12,raw.size))}
+
+    override fun open(value: String): ByteArray {
+        val wrapped = wrappedKey(value)
+        val key = if (wrapped == null) keys.existing() else wrapper.open(wrapped)
+        val raw = Base64.decode(value.substringAfterLast('.'), Base64.NO_WRAP)
+        require(raw.size > 28)
+        return Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw, 0, 12))
+            doFinal(raw, 12, raw.size - 12)
+        }
     }
-    override fun reset(){KeyStore.getInstance("AndroidKeyStore").apply{load(null);deleteEntry(ALIAS)}}
-    private companion object {const val ALIAS="hongguotv.cloud.account.v1"}
+
+    private fun wrappedKey(value: String): String? {
+        if (!value.startsWith(PREFIX)) {
+            require('.' !in value)
+            return null
+        }
+        val end = value.indexOf('.', PREFIX.length)
+        require(end > PREFIX.length && end == value.lastIndexOf('.'))
+        return value.substring(PREFIX.length, end)
+    }
+
+    override fun reset() = accountStorageStep("清除登录密钥") {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        for (alias in listOf(ALIAS, RSA_ALIAS)) if (store.containsAlias(alias)) store.deleteEntry(alias)
+    }
+
+    private companion object {
+        const val ALIAS = "hongguotv.cloud.account.v1"
+        const val RSA_ALIAS = "$ALIAS.oaep"
+        const val PREFIX = "oaep1."
+    }
 }
 internal data class StoredAccount(val profile:CloudProfile,val credentials:AccountCredentials,val lastUsedAt:Long) {
     override fun toString()="StoredAccount([redacted])"
@@ -48,7 +87,7 @@ internal data class AccountVault(val accounts:List<StoredAccount> = emptyList(),
     override fun toString()="AccountVault(count=$count, [redacted])"
 }
 /** One private encrypted partition; the same alias decrypts the previous single-session format. */
-internal class AccountStore(context:Context,private val cipher:AccountCipher=KeystoreAccountCipher()) {
+internal class AccountStore(context:Context,private val cipher:VaultCipher=KeystoreAccountCipher()) {
     private val prefs=context.applicationContext.getSharedPreferences("cloud_account_secure",Context.MODE_PRIVATE)
     fun load():AccountVault=synchronized(lock){read()}
     fun save(credentials:AccountCredentials,profile:CloudProfile):AccountVault=synchronized(lock){
@@ -75,7 +114,7 @@ internal class AccountStore(context:Context,private val cipher:AccountCipher=Key
     }
     private fun decode(raw:String):ByteArray {
         require(raw.length<=3*1024*1024){"登录态数据过大"}
-        return cipher.decrypt(Base64.decode(raw,Base64.NO_WRAP)).also {require(it.size<=2*1024*1024)}
+        return accountStorageStep("读取登录态") { cipher.open(raw).also { require(it.size <= 2*1024*1024) } }
     }
     private fun read():AccountVault {
         val raw=prefs.getString(VAULT,null)
@@ -101,8 +140,25 @@ internal class AccountStore(context:Context,private val cipher:AccountCipher=Key
                 .put("id",row.profile.id).put("nickname",row.profile.nickname).put("avatar",row.profile.avatar)
                 .put("credentials",row.credentials.toJson()).put("at",row.lastUsedAt)}))
         val bytes=root.toString().toByteArray(Charsets.UTF_8);require(bytes.size<=2*1024*1024){"登录态数据过大"}
-        val sealed=Base64.encodeToString(cipher.encrypt(bytes),Base64.NO_WRAP)
-        check(prefs.edit().putString(VAULT,sealed).remove("session").commit()){"保存登录态失败"}
+        val old = prefs.getString(VAULT, null)
+        val legacy = prefs.getString("session", null)
+        val sealed = try {
+            val value = accountStorageStep("加密登录态") { cipher.seal(bytes, old ?: legacy) }
+            accountStorageStep("校验登录态") {
+                val restored = cipher.open(value)
+                try { check(restored.contentEquals(bytes)) } finally { restored.fill(0) }
+            }
+            value
+        } finally {
+            bytes.fill(0)
+        }
+        accountStorageStep("保存登录态") {
+            // SharedPreferences changes its in-memory map even when commit returns false.
+            if (!prefs.edit().putString(VAULT, sealed).remove("session").commit()) {
+                prefs.edit().putString(VAULT, old).putString("session", legacy).commit()
+                error("commit")
+            }
+        }
         return vault
     }
     private fun validateProfile(profile:CloudProfile){require(profile.id.isNotBlank() && profile.id.length<=128 && profile.id.none(Char::isISOControl));require(profile.nickname.length<=200 && profile.nickname.none(Char::isISOControl));require(profile.avatar.length<=4096)}
