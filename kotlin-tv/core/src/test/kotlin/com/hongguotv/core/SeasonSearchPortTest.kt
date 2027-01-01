@@ -9,6 +9,53 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SeasonSearchPortTest {
+    @Test fun onlySuccessfulCombinedFirstPagesAreWarmAndExpiryAlsoHandlesClockRollback() {
+        var requests = 0
+        var now = 60_000L
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            requests++
+            val url = chain.request().url
+            val rows = when (url.queryParameter("query")) {
+                "空页" -> "[]"
+                else -> """[{"series_id":"71","series_title":"云海","genre":0}]"""
+            }
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request()).code(200)
+                .message("OK").body("""{"searchList":$rows,"hasMore":true}""".toResponseBody()).build()
+        }.build()
+        val repo = ContentRepository(http) { now }
+        repeat(2) { assertTrue(repo.searchAll("云海").hasMore) }
+        assertEquals(1, requests)
+        repeat(2) { repo.searchAll("空页") }
+        repeat(2) { repo.searchAll("云海", page = 2) }
+        repeat(2) { repo.searchAll("云海", type = ContentType.entries.first()) }
+        assertEquals(7, requests)
+        now += 61_000
+        repo.searchAll("云海")
+        now -= 1
+        repo.searchAll("云海")
+        assertEquals(9, requests)
+        val canceled = RequestScope().also { it.cancel() }
+        assertThrows(java.io.IOException::class.java) { canceled.run { repo.searchAll("云海") } }
+        assertEquals(9, requests)
+    }
+
+    @Test fun returningToASuggestionPrefixDoesNotRepeatARequestOrCacheAnEmptyList() {
+        val requested = mutableListOf<String>()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val query = chain.request().url.queryParameter("query")!!
+            requested += query
+            val list = if (query == "云") """[{"name":"云海"}]""" else "[]"
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request()).code(200)
+                .message("OK").body("""{"suggest_list":$list}""".toResponseBody()).build()
+        }.build()
+        val repo = ContentRepository(http)
+        repeat(2) {
+            assertEquals(listOf("云海"), repo.searchSuggestions(" 云 "))
+            assertTrue(repo.searchSuggestions("云雨").isEmpty())
+        }
+        assertEquals(listOf("云", "云雨", "云雨"), requested)
+    }
+
     @Test fun firstPageFillsMissingSeasonsFromOneOfficialFamilyAndKeepsCursor() {
         var lookups = 0
         val http = OkHttpClient.Builder().addInterceptor { chain ->
@@ -80,6 +127,15 @@ class SeasonSearchPortTest {
         assertEquals(listOf("1", "3"), comic.items.map { it.id })
         assertEquals(listOf("9"), repo.searchAll("云海", type = ContentType.SHORT).items.map { it.id })
         assertTrue(comic.hasMore)
+    }
+
+    @Test fun aSeasonLabelNeverReplacesTheFullTitleOfASibling() {
+        val body = """{"code":0,"search_tabs":[{"tab_type":19,"data":[{"video_data":[
+            {"series_id":"2","series_name":"第2季","series_title":"云海第二季","episode_cnt":3},
+            {"series_id":"1","series_name":"云海第一季","title":"第1季","episode_cnt":8}
+        ]}]}]}"""
+        assertEquals(listOf("云海第一季","云海第二季"),
+            SearchPayload.parse(body, ContentType.COMIC, "云海").items.map { it.title })
     }
 
     @Test fun appCellsIgnoreDisabledEntriesAndKeepPlayableSiblings() {

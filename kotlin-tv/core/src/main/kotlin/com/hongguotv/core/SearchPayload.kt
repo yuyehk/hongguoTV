@@ -48,10 +48,10 @@ internal object SearchPayload {
                     if (!playable(video)) continue
                     val id = video.str("series_id").ifEmpty { row.str("book_id").ifEmpty { row.str("search_result_id") } }
                     // A multi-season cell has one row heading but several distinct video titles.
-                    val title = cleanTitle(video.str("series_name").ifEmpty { video.str("series_title") }
-                        .ifEmpty { video.str("title") }.ifEmpty {
-                            row.optJSONObject("search_high_light")?.optJSONObject("title")?.str("text").orEmpty()
-                        }.ifEmpty { row.str("cell_name") })
+                    val title = title(video) {
+                        row.optJSONObject("search_high_light")?.optJSONObject("title")?.str("text")
+                            .orEmpty().ifEmpty { row.str("cell_name") }
+                    }
                     if (!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) continue
                     val count = video.optInt("episode_cnt")
                     items += Series(id, title, cleanUrl(video.str("cover").ifEmpty { video.str("cover_url") }.ifEmpty { video.str("series_cover") }),
@@ -68,6 +68,27 @@ internal object SearchPayload {
         }
         return Page(prioritize(items.distinctBy { it.id }, keyword), more,
             tab.str("search_id"), tab.str("passback"), tab.str("next_offset").toIntOrNull()?.takeIf { it >= 0 })
+    }
+
+    /** Horizontal season cards sometimes put just "第2季" in series_name. */
+    fun title(video: JSONObject, fallback: () -> String): String {
+        var label = ""
+        for (field in listOf("series_name", "series_title", "title")) {
+            val value = video.str(field).takeIf { it.isNotBlank() }?.let(::cleanTitle) ?: continue
+            if (value.isBlank()) continue
+            if (SeasonContinuation.baseTitle(value).isEmpty() && SeasonContinuation.season(value) != null) {
+                if (label.isEmpty()) label = value
+                continue
+            }
+            return withLabel(value, label)
+        }
+        return withLabel(cleanTitle(fallback()), label)
+    }
+
+    private fun withLabel(title: String, label: String): String = when {
+        title.isBlank() -> label
+        label.isBlank() || SeasonContinuation.season(title) != null -> title
+        else -> "$title $label"
     }
 
     fun playable(video: JSONObject): Boolean =

@@ -11,21 +11,56 @@ import android.view.Gravity
 import android.view.View
 import android.view.Window
 import android.widget.*
+import com.hongguotv.core.SeasonOption
+import com.hongguotv.core.Series
 
 /** A remote-accessible side panel; selecting a number is the only action that changes episodes. */
 class EpisodePanel(
     private val activity: Activity,
-    private val count: Int,
-    private val current: Int,
+    private var count: Int,
+    private var current: Int,
     private val locate: (Int, View, (Int) -> Unit) -> Unit,
     private val select: (Int) -> Unit,
     private val closed: () -> Unit,
-    private val lastWatched: Int? = null,
-    private val lastCompleted: Boolean = false,
+    private var lastWatched: Int? = null,
+    private var lastCompleted: Boolean = false,
 ) {
     private val dialog = Dialog(activity)
     private var group = current / 20
     private var focused = current
+    private var seasons = emptyList<SeasonOption>()
+    private var selectedSeason = ""
+    private var chooseSeason: (Series) -> Unit = {}
+    private var pending: String? = null
+    private var spinner: ProgressBar? = null
+    private val tabs = mutableMapOf<String, TextView>()
+    internal val showing get() = dialog.isShowing
+
+    internal fun seasons(options: List<SeasonOption>, selected: String, choose: (Series) -> Unit) {
+        if (options.isEmpty() || options == seasons) return
+        seasons = options
+        selectedSeason = selected
+        chooseSeason = choose
+        if (showing) render()
+    }
+
+    internal fun loading(id: String?) {
+        pending = id
+        spinner?.visibility = if (id == null) View.GONE else View.VISIBLE
+        tabs.forEach { (key, view) -> view.alpha = if (key == id) .6f else 1f }
+    }
+
+    internal fun episodes(id: String, size: Int, playing: Int, target: Int, watched: Int?, completed: Boolean) {
+        selectedSeason = id
+        pending = null
+        count = size
+        current = playing
+        focused = target.coerceIn(0, count - 1)
+        group = focused / 20
+        lastWatched = watched
+        lastCompleted = completed
+        render()
+    }
 
     private fun dp(n: Int) = (n * activity.resources.displayMetrics.density).toInt()
 
@@ -85,6 +120,56 @@ class EpisodePanel(
 
     fun dismiss() = dialog.dismiss()
 
+    private fun seasonRow(close: TextView, jump: TextView): View {
+        tabs.clear()
+        val row = LinearLayout(activity)
+        val scroll = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            isFocusable = false
+        }
+        val strip = LinearLayout(activity)
+        scroll.addView(strip)
+        row.addView(scroll, LinearLayout.LayoutParams(0, -2, 1f))
+        spinner = ProgressBar(activity, null, android.R.attr.progressBarStyleSmall).apply {
+            isIndeterminate = true
+            visibility = if (pending == null) View.GONE else View.VISIBLE
+            row.addView(this, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+            })
+        }
+        for ((series, number) in seasons) {
+            val active = series.id == selectedSeason
+            val name = number?.let { "第${it}季" } ?: "本季"
+            val tab = button(name, active) {
+                if (pending != series.id && (!active || pending != null)) chooseSeason(series)
+            }.apply {
+                isSelected = active
+                setSingleLine()
+                minWidth = dp(76)
+                contentDescription = series.title
+                nextFocusDownId = if (tabs.isEmpty()) close.id else jump.id
+                nextFocusUpId = id
+            }
+            tabs[series.id] = tab
+            strip.addView(tab, LinearLayout.LayoutParams(-2, -2).apply {
+                setMargins(dp(3), dp(2), dp(3), dp(2))
+            })
+        }
+        val buttons = tabs.values.toList()
+        buttons.forEachIndexed { index, tab ->
+            tab.nextFocusLeftId = buttons.getOrNull(index - 1)?.id ?: tab.id
+            tab.nextFocusRightId = buttons.getOrNull(index + 1)?.id ?: tab.id
+        }
+        val active = tabs[selectedSeason] ?: buttons.first()
+        close.nextFocusUpId = active.id
+        jump.nextFocusUpId = active.id
+        scroll.post {
+            if (scroll.isAttachedToWindow && !scroll.hasFocus())
+                scroll.scrollTo((active.left + active.width / 2 - scroll.width / 2).coerceAtLeast(0), 0)
+        }
+        return row
+    }
+
     private fun render() {
         val content =
             LinearLayout(activity).apply {
@@ -92,13 +177,12 @@ class EpisodePanel(
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 setBackgroundColor(TvStyle.background)
             }
-        content.addView(label("选集  /  正在看第 ${current+1} 集", 20f))
         val actions = LinearLayout(activity)
         val close = button("关闭") { dismiss() }
         lateinit var jump: TextView
         jump =
             button("跳转集数") {
-                locate(focused, jump) { target ->
+                if (pending == null) locate(focused, jump) { target ->
                     focused = target
                     group = target / 20
                     render()
@@ -112,10 +196,12 @@ class EpisodePanel(
                 },
             )
         }
+        if (seasons.size > 1) content.addView(seasonRow(close, jump))
         content.addView(actions)
         val paging = LinearLayout(activity)
         val previous =
             button("‹ 上一组") {
+                    if (pending != null) return@button
                     group--
                     focused = group * 20
                     render()
@@ -127,6 +213,7 @@ class EpisodePanel(
                 }
         val next =
             button("下一组 ›") {
+                    if (pending != null) return@button
                     group++
                     focused = group * 20
                     render()
@@ -144,8 +231,7 @@ class EpisodePanel(
                 },
             )
         }
-        content.addView(paging)
-        content.addView(label("第 ${group*20+1}—${minOf((group+1)*20,count)} 集 / 共 $count 集", 14f))
+        if (count > 20) content.addView(paging)
         val scroll = ScrollView(activity)
         val grid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(grid)
@@ -164,7 +250,7 @@ class EpisodePanel(
                             },
                         index == current,
                     ) {
-                        select(index)
+                        if (pending == null) select(index)
                     }
                 cell.contentDescription = "第 ${index+1} 集" + (if (index == current) "，当前播放" else "")
                 row.addView(

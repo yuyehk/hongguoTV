@@ -41,6 +41,16 @@ internal object DecoderPolicy {
     fun isSoftware(info: MediaCodecInfo) =
         info.softwareOnly || (!info.hardwareAccelerated && !info.vendor)
 
+    fun missingSoftwareDecoder(context: Context, failure: Throwable): Boolean {
+        if (mode(context) != DecoderMode.SOFTWARE || !isVideoDecoderFailure(failure)) return false
+        val format = (failure as? androidx.media3.exoplayer.ExoPlaybackException)?.rendererFormat ?: return false
+        val mime = format.sampleMimeType ?: return false
+        return runCatching {
+            MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false)
+                .none { isSoftware(it) && it.isFormatSupported(context, format) }
+        }.getOrDefault(false)
+    }
+
     fun selector(context: Context, episode: Boolean = false): MediaCodecSelector {
         val selected = videoMode(mode(context), episode)
         return MediaCodecSelector { mime, secure, tunneling ->

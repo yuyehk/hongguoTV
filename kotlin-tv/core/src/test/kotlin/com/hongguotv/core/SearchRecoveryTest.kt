@@ -174,6 +174,32 @@ class SearchRecoveryTest {
         assertEquals(listOf("124", "123"), f.repo.searchAll("测试第三季").items.map { it.id })
     }
 
+    @Test fun warmCombinedAppPageKeepsBothCursorsAndNeverReplaysAnAlreadyAdvancedPage() {
+        val f = Fixture().apply { recover(more = true) }
+        val initial = f.repo.searchPrimary("测试")
+        repeat(2) { assertEquals(initial, f.repo.searchPrimary("测试")) }
+        assertEquals(1, f.webRequests.size)
+        assertEquals("Repeated opening must not fetch both tabs again", 2, f.appRequests.size)
+        assertEquals(setOf("1919", "1111"), f.repo.searchPrimary("测试", 2).items.map { it.id }.toSet())
+        assertEquals(initial, f.repo.searchPrimary("测试"))
+        assertEquals(6, f.appRequests.size)
+        assertTrue(f.appRequests.takeLast(2).all { it.url.queryParameter("offset") == "0" })
+        f.repo.searchPrimary("测试", refresh = true)
+        assertEquals(8, f.appRequests.size)
+        f.now += 30_001
+        f.repo.searchPrimary("测试")
+        assertEquals(10, f.appRequests.size)
+    }
+
+    @Test fun aTypedCursorCannotBeCombinedWithAnOlderCachedAppPage() {
+        val f = Fixture().apply { recover(more = true) }
+        f.repo.searchPrimary("测试")
+        f.repo.searchAll("测试", type = ContentType.COMIC)
+        val requests = f.appRequests.size
+        f.repo.searchPrimary("测试")
+        assertEquals(requests + 2, f.appRequests.size)
+    }
+
     @Test fun restartingPageOneDiscardsBothPreviousTabCursors() {
         val f = Fixture().apply { recover(more = true) }
         f.repo.searchAll("测试")

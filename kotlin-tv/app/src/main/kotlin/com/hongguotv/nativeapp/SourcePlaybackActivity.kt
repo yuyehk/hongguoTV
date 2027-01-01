@@ -80,7 +80,7 @@ class SourcePlaybackActivity : Activity() {
         autoplay = state?.getBoolean("autoplay") ?: true
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         root.avoidDisplayCutout()
-        view = PlayerView(this).apply {
+        view = PlaybackSurface.playerView(this).apply {
             useController = true; controllerShowTimeoutMs = 4500
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING); setKeepContentOnPlayerReset(true)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT

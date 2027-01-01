@@ -27,6 +27,10 @@ import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,6 +64,11 @@ class MobilePlaybackControlsTest {
         private val queued = mutableListOf<Runnable>()
         private var stopped = false
         override fun execute(command: Runnable) { check(!stopped); queued += command }
+        fun runLatest() {
+            val next = queued.removeAt(queued.lastIndex)
+            next.run()
+            (next as? Future<*>)?.get(5, TimeUnit.SECONDS)
+        }
         override fun shutdown() { stopped = true }
         override fun shutdownNow(): MutableList<Runnable> {
             stopped = true
@@ -166,6 +175,189 @@ class MobilePlaybackControlsTest {
         assertTrue("Touch target must have an area", visible.width() > 0 && visible.height() > 0)
         val origin = IntArray(2).also(root::getLocationOnScreen)
         tapAt(root, visible.exactCenterX() - origin[0], visible.exactCenterY() - origin[1])
+    }
+
+    @Test fun keyboardRemoteWithSeparatePressAndReleaseTimesExitsOnce() {
+        PlaybackScreen(touch = false).use { screen ->
+            screen.key(KeyEvent.KEYCODE_DPAD_UP)
+            fun send(action: Int, time: Long, flags: Int = KeyEvent.FLAG_FROM_SYSTEM, device: Int = 12) {
+                screen.activity.dispatchKeyEvent(KeyEvent(time, time, action, KeyEvent.KEYCODE_BACK,
+                    0, 0, device, 158, flags, InputDevice.SOURCE_KEYBOARD))
+            }
+            send(KeyEvent.ACTION_DOWN, 500)
+            send(KeyEvent.ACTION_UP, 520, device = 13)
+            send(KeyEvent.ACTION_UP, 540, flags = 0)
+            send(KeyEvent.ACTION_UP, 2600)
+            assertTrue(get(screen.activity, "panel") as Boolean)
+            send(KeyEvent.ACTION_DOWN, 3000)
+            send(KeyEvent.ACTION_UP, 3080)
+            assertFalse(get(screen.activity, "panel") as Boolean)
+            send(KeyEvent.ACTION_UP, 3100)
+            assertEquals("player", get(screen.activity, "screen"))
+        }
+    }
+
+    @Test fun missingSoftwareDecoderOffersTheDecoderChooserInsteadOfLosingTheEpisode() {
+        PlaybackScreen(autoplay = false).use { screen ->
+            val prefs = screen.activity.getSharedPreferences("native-decoder-choice-v1", 0)
+            prefs.edit().putString("mode", "SOFTWARE").commit()
+            try {
+                val failure = androidx.media3.exoplayer.ExoPlaybackException.createForRenderer(
+                    IllegalStateException(), "fixture", 0,
+                    androidx.media3.common.Format.Builder().setSampleMimeType("video/hevc").build(),
+                    androidx.media3.common.C.FORMAT_UNSUPPORTED_SUBTYPE, false,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+                MainActivity::class.java.getDeclaredMethod("playerFailure", Throwable::class.java)
+                    .apply { isAccessible = true }.invoke(screen.activity, failure)
+                val label = get(screen.activity, "playbackText") as TextView
+                assertTrue(label.text.toString(), label.text.contains("软件解码"))
+                assertTrue(screen.button("切换解码").performClick())
+                assertTrue(ShadowDialog.getLatestDialog().isShowing)
+                assertEquals(0, get(screen.activity, "episodeIndex"))
+            } finally { prefs.edit().remove("mode").commit() }
+        }
+    }
+
+    @Test fun episodePickerOffersOnlyPlayableSeasonsAndDoesNotSwitchMerelyOnFocus() {
+        PlaybackScreen(touch = false).use { screen ->
+            val season = Series("100", "云海第二季")
+            field(screen.activity, "detail").set(screen.activity, Detail(season, listOf("101","102","103")))
+            field(screen.activity, "catalog").set(screen.activity, listOf(
+                Series("400","云海之上第三季"), season, Series("300","云海第三季",badge = "待上线"),
+                Series("200","云海第一季"), Series("200","云海第一季")))
+            screen.key(KeyEvent.KEYCODE_DPAD_DOWN)
+            val dialog = ShadowDialog.getLatestDialog()
+            val decor = dialog.window!!.decorView
+            layout(decor, 480, 324)
+            val chips = views(decor).filterIsInstance<TextView>().filter { it.text.matches(Regex("第[0-9]+季")) }
+            assertEquals(listOf("第1季", "第2季"), chips.map { it.text.toString() })
+            assertTrue(chips.last().isSelected)
+            assertTrue(chips.first().requestFocus())
+            assertEquals("100", (get(screen.activity, "detail") as Detail).series.id)
+            dialog.dismiss()
+            ShadowLooper.idleMainLooper()
+            assertEquals("101", screen.player.currentMediaItem!!.mediaId)
+            assertTrue(screen.player.playWhenReady)
+        }
+    }
+
+    private fun PlaybackScreen.seasonFixture(fail: () -> Boolean = { false }): PendingExecutor {
+        val season = Series("100", "云海第二季")
+        field(activity, "detail").set(activity, Detail(season, listOf("101","102","103")))
+        field(activity, "catalog").set(activity, listOf(season, Series("200","云海第一季")))
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val result = when (request.url.encodedPath) {
+                "/detail" -> "<html/>"
+                "/reading/bookapi/directory/all_items/v/" -> {
+                    assertEquals("200", request.url.queryParameter("book_id"))
+                    if (fail()) throw java.io.IOException("offline")
+                    """{"code":0,"data":{"item_data_list":[{"item_id":"201"},{"item_id":"202"}]}}"""
+                }
+                else -> throw java.io.IOException("no external requests")
+            }
+            Response.Builder().protocol(Protocol.HTTP_1_1).request(request).code(200)
+                .message("fixture").body(result.toResponseBody()).build()
+        }.build()
+        field(activity, "repository").set(activity, com.hongguotv.core.ContentRepository(http))
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        return get(activity, "io") as PendingExecutor
+    }
+
+    @Test fun previewingASeasonOnlyChangesTheGridUntilAnEpisodeIsChosen() {
+        PlaybackScreen().use { screen ->
+            screen.player.seekTo(12_000)
+            field(screen.activity, "playbackReady").set(screen.activity, true)
+            val worker = screen.seasonFixture()
+            val picker = ShadowDialog.getLatestDialog()
+            val decor = picker.window!!.decorView
+            fun labels() = views(decor).filterIsInstance<TextView>()
+            assertTrue(labels().single { it.text == "第1季" }.performClick())
+            worker.runLatest()
+            ShadowLooper.idleMainLooper()
+            layout(decor, 360, 600)
+            assertTrue(picker.isShowing)
+            assertTrue(labels().single { it.text == "第1季" }.isSelected)
+            assertEquals("100", (get(screen.activity, "detail") as Detail).series.id)
+            assertSame(screen.player, get(screen.activity, "player"))
+            assertEquals(2, labels().count { it.contentDescription?.startsWith("第 ") == true })
+            assertTrue(labels().single { it.contentDescription == "第 2 集" }.performClick())
+            ShadowLooper.idleMainLooper()
+            assertFalse(picker.isShowing)
+            assertEquals("200", (get(screen.activity, "detail") as Detail).series.id)
+            assertEquals(1, get(screen.activity, "episodeIndex"))
+            val library = get(screen.activity, "library") as Library
+            assertEquals("101", library.progress("100")?.episodeId)
+            assertEquals(12_000L, library.progress("100")?.position)
+            assertNull(library.progress("200"))
+        }
+    }
+
+    @Test fun seasonFailureDoesNotReplaceTheGridAndLateSuccessCannotChangeAClosedPanel() {
+        PlaybackScreen(autoplay = false).use { screen ->
+            var offline = true
+            val worker = screen.seasonFixture { offline }
+            val dialog = ShadowDialog.getLatestDialog()
+            fun first() = views(dialog.window!!.decorView).filterIsInstance<TextView>().single { it.text == "第1季" }
+            first().performClick()
+            worker.runLatest()
+            ShadowLooper.idleMainLooper()
+            assertTrue(views(dialog.window!!.decorView).any { it.contentDescription == "第 3 集" })
+            offline = false
+            first().performClick()
+            worker.runLatest()
+            dialog.dismiss()
+            ShadowLooper.idleMainLooper()
+            assertEquals("100", (get(screen.activity, "detail") as Detail).series.id)
+            assertSame(screen.player, get(screen.activity, "player"))
+            assertFalse(screen.player.playWhenReady)
+        }
+    }
+
+    @Test fun firstSearchIsVisibleBeforeExpansionAndItsLateSeasonsCannotReplaceANewQuery() {
+        PlaybackScreen().use { screen ->
+            val activity = screen.activity
+            val worker = get(activity, "io") as PendingExecutor
+            val requests = mutableListOf<String>()
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val url = chain.request().url
+                val term = url.queryParameter("query") ?: "补季"
+                requests += term
+                val body = when (term) {
+                    "云海" -> """{"searchList":[{"series_id":"7","series_title":"云海第七季"}],"hasMore":false}"""
+                    "山河" -> """{"searchList":[{"series_id":"8","series_title":"山河"}],"hasMore":false}"""
+                    else -> """{"code":0,"data":[{"show_type":547,"video_data":[
+                        {"series_id":"1","title":"云海第一季","episode_cnt":6,"content_type":1004}]}]}"""
+                }
+                Response.Builder().protocol(Protocol.HTTP_1_1).request(chain.request()).code(200)
+                    .message("fixture").body(body.toResponseBody()).build()
+            }.build()
+            field(activity, "repository").set(activity, com.hongguotv.core.ContentRepository(http))
+            fun search(q: String) {
+                MainActivity::class.java.getDeclaredMethod("runSearch", String::class.java)
+                    .apply { isAccessible = true }.invoke(activity, q)
+            }
+            fun ids() = (get(activity, "catalog") as List<*>).filterIsInstance<Series>().map { it.id }
+            search("云海")
+            worker.runLatest()
+            ShadowLooper.idleMainLooper()
+            assertEquals(listOf("云海"), requests)
+            assertEquals(listOf("7"), ids())
+            worker.runLatest()
+            search("山河")
+            worker.runLatest()
+            ShadowLooper.idleMainLooper()
+            assertEquals(listOf("8"), ids())
+            search("云海")
+            worker.runLatest()
+            ShadowLooper.idleMainLooper()
+            if (ids().size == 1) {
+                worker.runLatest()
+                ShadowLooper.idleMainLooper()
+            }
+            assertEquals(listOf("1", "7"), ids())
+            assertEquals(listOf("云海", "补季", "山河"), requests)
+        }
     }
 
     @Test fun bothPlaybackActivitiesFollowTheUsersRotationSettingWithoutRecreation() {
