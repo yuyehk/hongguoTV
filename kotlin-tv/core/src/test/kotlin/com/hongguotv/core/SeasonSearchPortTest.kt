@@ -129,6 +129,15 @@ class SeasonSearchPortTest {
         assertTrue(comic.hasMore)
     }
 
+    @Test fun aSeasonLabelNeverReplacesTheFullTitleOfASibling() {
+        val body = """{"code":0,"search_tabs":[{"tab_type":19,"data":[{"video_data":[
+            {"series_id":"2","series_name":"第2季","series_title":"云海第二季","episode_cnt":3},
+            {"series_id":"1","series_name":"云海第一季","title":"第1季","episode_cnt":8}
+        ]}]}]}"""
+        assertEquals(listOf("云海第一季","云海第二季"),
+            SearchPayload.parse(body, ContentType.COMIC, "云海").items.map { it.title })
+    }
+
     @Test fun appCellsIgnoreDisabledEntriesAndKeepPlayableSiblings() {
         val body = """{"code":0,"search_tabs":[{"tab_type":19,"data":[{"video_data":[
             {"series_id":"2","title":"云海第二季","disable_play":true},
