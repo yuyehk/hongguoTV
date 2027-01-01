@@ -47,7 +47,7 @@ internal object DecoderPolicy {
         val mime = format.sampleMimeType ?: return false
         return runCatching {
             MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false)
-                .none { isSoftware(it) && it.isFormatSupported(format) }
+                .none { isSoftware(it) && it.isFormatSupported(context, format) }
         }.getOrDefault(false)
     }
 
