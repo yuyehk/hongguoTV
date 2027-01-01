@@ -69,3 +69,10 @@ jobs:
                       print("Assertion in", path.name, (failure.text or "")[:850])
               print(mod, "test cases:", found)
           PY
+      - name: Retain the tested catalog library for a local smoke check
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android-catalog-verification
+          path: kotlin-tv/core/build/libs/core.jar
+          if-no-files-found: error
+          retention-days: 1

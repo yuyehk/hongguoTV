@@ -40,17 +40,28 @@ class TvSurfaceAndArtworkTest {
             .setColorFormats(intArrayOf(19)).build()
         val info = MediaCodecInfoBuilder.newBuilder().setName("OMX.MS.HEVC.Decoder")
             .setIsEncoder(false).setCapabilities(capabilities).build()
+        ShadowMediaCodecList.reset()
         ShadowMediaCodecList.addCodec(info)
         try {
+            val codecs = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+            assertTrue("Expected a registered MStar video codec", codecs.any {
+                it.name == info.name && !it.isEncoder && "video/hevc" in it.supportedTypes
+            })
             val intent = Intent(RuntimeEnvironment.getApplication(), SourcePlaybackActivity::class.java)
                 .putExtra("url", "https://example.test/not-opened.mp4")
             val screen = Robolectric.buildActivity(SourcePlaybackActivity::class.java, intent).create()
             try {
                 val view = SourcePlaybackActivity::class.java.getDeclaredField("view")
                     .apply { isAccessible = true }.get(screen.get()) as PlayerView
-                assertTrue(view.videoSurfaceView is TextureView)
+                assertTrue("MStar surface: ${view.videoSurfaceView?.javaClass?.simpleName}", view.videoSurfaceView is TextureView)
             } finally { screen.destroy() }
         } finally { ShadowMediaCodecList.reset() }
+    }
+
+    @Test fun noMatchingDecoderKeepsTheDefaultSurface() {
+        ShadowMediaCodecList.reset()
+        val view = PlaybackSurface.playerView(RuntimeEnvironment.getApplication())
+        assertTrue(view.videoSurfaceView is android.view.SurfaceView)
     }
 
     @Test fun absentHeicCoverRetriesAsPublicJpegWithoutForwardingTheQuery() {

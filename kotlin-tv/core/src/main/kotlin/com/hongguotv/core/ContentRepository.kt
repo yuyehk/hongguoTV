@@ -548,6 +548,9 @@ class ContentRepository(
     }
     private fun appSearch(keyword: String, page: Int, type: ContentType): CatalogPage {
         RequestScope.ensureActive()
+        // A typed request or page turn advances only some cursors. Invalidate the combined
+        // snapshot first, even if a request fails halfway through the two categories.
+        firstPages.remove(keyword)
         val identity = searchSession.profile()
         val cursor=synchronized(searchCursors) {
             val now=clock()
@@ -589,11 +592,11 @@ class ContentRepository(
         }
     }
 
-    /** Anonymous first-party website suggestions; pinyin matching is provided by the server. */
-    // 获取服务端搜索联想，供遥控搜索输入框展示候选词。
-    private val firstPages = SearchCache<CatalogPage>(clock, 16)
+    private data class FirstPage(val page: CatalogPage, val fromApp: Boolean)
+    private val firstPages = SearchCache<FirstPage>(clock, 16)
     private val suggestions = SearchCache<List<String>>(clock, 32)
 
+    /** Anonymous first-party website suggestions; pinyin matching is provided by the server. */
     fun searchSuggestions(keyword: String): List<String> {
         val clean = keyword.trim()
         if (clean.isEmpty()) return emptyList()
@@ -623,20 +626,28 @@ class ContentRepository(
         return if (page == 1) expandSearch(keyword, primary) else primary
     }
 
-    /** A first page from the App route must always restart its own pagination cursors. */
+    private fun hasFirstCursors(keyword: String): Boolean = synchronized(searchCursors) {
+        val now = clock()
+        ContentType.entries.all { type ->
+            val cursor = searchCursors[Triple(type, keyword, 1)]
+            cursor != null && now - cursor.updatedAt in 0L..300_000L
+        } && searchCursors.keys.none { it.second == keyword && it.third > 1 }
+    }
+
+    /** A warm App page is valid only while both category cursors still belong to page one. */
     fun searchPrimary(keyword: String, page: Int = 1, refresh: Boolean = false): CatalogPage {
         RequestScope.ensureActive()
         if (page != 1) return searchAllPage(keyword, page)
         val route = null to keyword
         if (refresh) firstPages.remove(keyword)
-        synchronized(appSearchRoutes) {
-            if (route !in appSearchRoutes) firstPages.get(keyword)?.let { return it }
-        }
+        val hit = firstPages.get(keyword)
+        val fromApp = synchronized(appSearchRoutes) { route in appSearchRoutes }
+        if (hit != null && hit.fromApp == fromApp && (!fromApp || hasFirstCursors(keyword)))
+            return hit.page
         val primary = searchAllPage(keyword, page)
-        synchronized(appSearchRoutes) {
-            if (route !in appSearchRoutes && primary.items.isNotEmpty())
-                firstPages.put(keyword, primary)
-        }
+        val usedApp = synchronized(appSearchRoutes) { route in appSearchRoutes }
+        if (primary.items.isNotEmpty() && (!usedApp || hasFirstCursors(keyword)))
+            firstPages.put(keyword, FirstPage(primary, usedApp))
         return primary
     }
 
